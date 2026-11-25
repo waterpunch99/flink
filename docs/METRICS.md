@@ -1,0 +1,41 @@
+# M1 지표 사전
+
+Flink 1.20.5, Kafka connector 3.4.0-1.20 / Kafka client 3.4.0, Kafka broker 3.9.1 기준이다. 버전과 이미지 digest는 [설계](DESIGN.md)에 있다. 정상 구간은 manifest의 `warm_until ≤ wall_ms < measure_until`로 정의한다. 발행 뒤 tail과 drain은 정상 구간 집계에서 제외한다.
+
+## 원본과 시간 기준
+
+| 원본 | 단위와 범위 | 주기 |
+|---|---|---|
+| `raw/samples.jsonl` | 각 endpoint의 REST 응답 값, job/checkpoint 상태, cgroup·VM·Windows 표본. 시작/종료 wall clock은 UTC epoch ms, 간격용 monotonic은 ns | 5초 및 정상 경계. REST fetcher는 2초 |
+| `raw/kafka.csv` | Admin latest, committed next offset, 출력 latest 및 callback 누적값. partition 벡터 순서는 0–7. 쿼리 시작 ms, 쿼리 소요 ms, producer monotonic 경과 ns 포함 | 약 1초 |
+| `raw/driver-final.csv` | ACK callback 시점의 warm/measure/tail/after 카운터, 시도/실패, 관측 output | 발행·ACK·drain 종료 |
+| `raw/applied-*.csv` | 최초 처리 위치의 event ID, key, event/전송/완료 epoch ms | ID의 별도 해시 domain 기준 기본 1/1024 |
+| `raw/output.csv` | 출력 partition/offset, 관측 epoch ms, key/window/count/sum/check. relay는 consumer가 전체 payload·ID 집합을 대조하고 총계로 남김 | 각 집계 결과 |
+| `raw/expected.csv` | 예정 seed 이벤트를 독립 Java 참조기로 재생성하여 계산한 전체 key/window 결과 | 종료 후 |
+| `raw/job*.json`, `raw/placement.json`, `raw/*checkpoints*.json` | 물리 graph, edge, 병렬성, subtask 배치, checkpoint 설정과 이력 | READY, 5초, 종료 |
+| `derived/` | 재생성 가능한 시계열, subtask CSV, 요약 JSON과 SVG | 원본 봉인 뒤에도 재생성 가능 |
+
+## 지표와 해석 범위
+
+| 지표 | 원천과 산식 | 범위와 결측 |
+|---|---|---|
+| 실제 입력·시도·전송 실패·retry | 정상 구간 Kafka callback 성공 건/정상 초. 시도·ACK는 별도 누적. Kafka producer `record-retry-total`, `bufferpool-wait-time-ns-total` | 재전송된 요청을 이벤트 성공 수에 중복 합산하지 않는다. ACK phase는 producer의 monotonic clock에서 분류한다 |
+| source·적용·sink 처리량 | source vertex `numRecordsOut`, keyed/relay `rawApplied`, sink vertex `numRecordsIn`, 독립 consumer output rows·visible count의 경계 차분 | 단위는 원본/s 또는 집계 행/s. `rawApplied`는 CPU와 managed state 반영 직후 증가. topology는 chaining 해제. 동일 vertex의 task counter와 operator counter는 한 번만 쓴다 |
+| 읽기 backlog | input LEO − (`KafkaSourceReader.topic.<topic>.partition.<partition>.currentOffset` + 1) | `currentOffset`은 source가 반환한 record의 offset. 등록된 -1은 fresh 시작 0, 미등록은 N/A. Kafka Admin과 REST의 채취 시각 및 갱신 차이를 표시한다. 음수 표본을 보존한다 |
+| 커밋 lag | input LEO − Kafka Admin `listConsumerGroupOffsets`의 committed next | 처음 commit 전 N/A. checkpoint 간 sawtooth를 보조 지표로 읽는다. source의 소비율과 섞어서 해석하지 않는다 |
+| 내부 대기 | ACK − rawApplied, ACK − visible, 예정 window 종료 +3초 기준 종료된 이벤트 수 − 해당 window에 가시화된 count | 마지막 지표는 예정 event epoch와 producer start의 차이를 보정한다. source watermark 정체도 포함한다. 열린 window는 보정 전 지표에 남는다 |
+| busy/idle/BP | vertex별 `/subtasks/{i}/metrics`의 `busyTimeMsPerSecond`, `idleTimeMsPerSecond`, `backPressuredTimeMsPerSecond` | ms/s. subtask ID별 원본, keyed/relay 분포·max/mean·CV. 평균 0이면 비율 N/A. CPU는 cgroup에서 별도로 읽는다 |
+| CPU·throttle·메모리 | 역할별 `cpu.max`, `cpu.stat.usage_usec/throttled_usec/nr_throttled`, memory current/max/events, cpuset. VM `/proc/stat`, MemAvailable, swap-out과 Windows 가용 RAM·디스크·page-in | 사용 CPU는 Δusage_usec/1e6/Δ초. TM scheduler의 8 CPU 표현은 slot 기반. Kafka sink는 TM 내부라 별도 프로세스 CPU N/A. observer와 producer의 Java main thread CPU는 보조이며 Kafka background threads까지는 client cgroup 합산만 제공 |
+| latency | 처리: `applied_ms - send_ms`. 출력: `visible_ms - window_end_ms - (start - event_epoch)` | 처리 표본은 정상 구간에 전송한 원본, 출력 표본은 예정 window 경계가 정상 구간인 결과 행. 둘 다 drain에서 최종 관측한 표본 포함. nearest-rank p50/p95/p99와 n. 동일 VM wall clock 사용. 샘플 시계 차이와 음수는 보존 |
+| state | aggregate `activeKeyWindows`의 논리 셀 수, checkpoint REST `state_size`와 `checkpointed_size` (B) | HashMap backend의 backend 직접 live bytes는 N/A. full checkpoint의 크기에는 source/timer 등도 포함. 마일스톤 M5에서 variant와 동일 관측 경계를 검토한다 |
+| shuffle | 같은 수신 vertex의 `Shuffle.Netty.Input.numBytesInLocal`, `Shuffle.Netty.Input.numBytesInRemote`와 `numRecordsIn` 차분 | 단일 입력 edge별 B/records, 배치가 단일 TM이므로 remote=0은 그 배치의 관측이다. Kafka I/O, checkpoint I/O, 송신 계수를 더하지 않는다 |
+| 신뢰성 | job/vertex/subtask attempt, Exceptions REST, 완료·실패 checkpoint, JVM GC/heap, Kafka 오류·재시도, 결과 전체 대조 | 계측 및 외부 교란을 성능 불안정과 구별한다. counter reset은 유효 delta에서 제외한다 |
+
+Flink dump의 실제 시각을 같은 TM의 `metricSnapshotMs` gauge로 읽는다. 요청 대비 −950~+2,400 ms인 dump를 채택하며, 경계 counter는 2.5초 이내 표본과 앞뒤 시각을 사용한다. 읽기 backlog 및 ACK−rawApplied에는 같은 dump 시각으로 Kafka Admin의 전후 표본을 보간한다. 원본 partition offset과 채취 시각은 그대로 남긴다. 커밋은 계단형이므로 보간하지 않는다. 필수 표본 95%와 연속 결측 15초 제한을 적용한다. 파생물의 공란/JSON null은 N/A다. 실제 값 0은 별도로 남는다.
+
+공식 문서는 2026-11-25에 확인했다. [Flink 1.20 Metrics](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/metrics/) · [Flink 1.20 REST](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/rest_api/) · [KafkaSourceReaderMetrics v3.4.0](https://github.com/apache/flink-connector-kafka/blob/v3.4.0/flink-connector-kafka/src/main/java/org/apache/flink/connector/kafka/source/metrics/KafkaSourceReaderMetrics.java) · [Flink 1.20 checkpoint monitoring](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/monitoring/checkpoint_monitoring/)
+
+## M1에서 검산한 범위
+
+- P=4·quota 2의 정상 구간 19개 표본에서 read backlog는 약 14~52건, committed lag는 3,629~109,040건이었다. Source의 partition 진척과 independently sampled Kafka group commit이 서로 다른 계열임을 확인했다. 종료 시 partition별 input LEO=ACK=planned stop이었고 최종 source emitted는 525,000건이었다. [원본 및 분석](../runs/pilot/20261125t141331z-2cf898/)
+- 같은 run의 parse→keyed HASH edge 수신 계수는 정상 구간 약 69.65 MB local, 0 B remote, 378,059 records였다. activeKeyWindows 정규 표본은 1,024~1,236개였으며, 정상 구간 완료 checkpoint 3회의 `state_size`와 `checkpointed_size`는 각각 73,492 B였다. per-vertex checkpoint 상세 REST 응답도 보존했다. [원본 및 분석](../runs/pilot/20261125t141331z-2cf898/)

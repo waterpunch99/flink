@@ -1,6 +1,13 @@
-# Flink Parallelism 실험 설계 · M0
+# Flink Parallelism 실험 설계
 
 2026-11-25 KST 수정안. 개인 기술 블로그에서 네 질문을 실측으로 설명하기 위한 설계다. 이 문서의 rate, 임계값, 자원 배분과 run 수는 **승인용 추정치**다. 실제 기동 검증과 그 한계는 [STATUS.md](STATUS.md)에 있다. 처리 capacity 측정은 M2부터 한다.
+
+## M1 공통 구현 계약
+
+- Flink DataStream에서 KafkaSource → parse → keyed-window → Kafka sink Writer → Committer를 분리한다. 동일 P에서는 parse 앞과 sink 쪽이 forward이고 parse→keyed-window는 hash다. HashMap backend의 keyed MapState에 window별 정수 count/sum/check를 넣고 end−1에 event-time timer로 한 행을 방출한다. 열림/닫힘 경계는 하단의 window 계약과 같다. relay는 parse와 원본 바이트 전달 경로를 사용하며 mixer 및 keyed state를 생략한다.
+- payload v1의 헤더는 big-endian 41 B다. seed, ID와 domain 상수를 섞어 key·hot 여부·지터·value를 따로 구한다. 나머지 공간은 0 padding이다. 운영 강도는 합성 반복 정수 혼합 횟수로 조절한다. 매 원본의 checksum을 집계 결과에 반영한다. 독립 참조기는 workload class를 사용하지 않고 일정표를 재생성한다. 참조기의 value별 checksum 사전 계산은 종료 후 분석에만 사용한다.
+- Java client 컨테이너에서 Kafka 비동기 producer·출력 consumer·Admin 수집을 독립 루프로 실행한다. Python runner는 WSL에서 loopback의 JM REST와 Docker 컨테이너의 cgroup을 읽는다. 수집기 예산은 관측한 RSS·CPU 사용으로 확인한다. Compose는 run별 네트워크와 broker volume을 만들며 checkpoint는 run별 ext4 경로를 쓰고 종료 시 정리한다.
+- 지표 ID, 보간과 결측 기준은 [METRICS.md](METRICS.md)를 적용한다. 아래 M0 초안의 metric 예시 수치와 초기 rounds 후보는 의사결정 당시 기록이다. 성능 및 검증 증거는 [STATUS.md](STATUS.md)에 연결한다.
 
 ## 실험이 이어지는 방식
 
@@ -177,3 +184,16 @@ AGENTS.md의 원본 보존·무결성·단계별 승인, E1~E4의 질문과 E4 �
 `runs/<phase>/<run_id>/`를 배타적으로 생성한다. UTC 시작 시각+난수 suffix, experiment/scenario, seed, schema, 코드 commit 및 dirty-tree/생성 JAR/config SHA-256, image digests와 java -version, 실효 설정, 시작/종료 offsets, 환경 및 자원 표본, job ID/graph·placement, 구간별 wall/monotonic 시간, 정답/오류·제외 사유·종료 상태를 manifest에 연결한다. raw는 append-only로 봉인하고 derived에는 분석 버전·입력 해시·명령을 남긴다. fixture와 smoke/pilot/탐색/확증은 경로·차트 라벨을 구분한다. 변경 전 결과를 덮어쓰지 않는다. M6 주장은 run ID→원본→요약 CSV→단위·n·환경이 붙은 차트 경로로 역추적하며 관측·가설·미검증을 구별한다.
 
 M0 승인 대상은 위 고정 스택, 비교 조건, 자원·디스크·시간·run 상한이다. M1에서 범위 안의 pilot으로 후보를 좁히되 질문·핵심 3반복·네 variant·공통 의미를 바꾸거나 상한 확장이 필요하면 원안과 변경안을 제시한다. 승인과 별도 단계 요청이 있어야 다음 gate로 진행한다. 외부 문서와 고정 소스의 확인일은 모두 2026-11-25이다.
+
+## M1에서 고정한 E1 시작 조건
+
+| 항목 | 적용값 |
+|---|---|
+| 고정 자원 | TM 1개, slots 8, TM CPU C0=2·C1=4코어 상당. E1은 C0. TM 컨테이너 3 GiB, process 2,560 MiB. 나머지는 위 서비스 표를 적용 |
+| 전체 P 후보 | 1, 2, 4, 8. E1에서는 source/parse/keyed/Writer·Committer P를 함께 변경 |
+| 공통 workload | 8/8 partitions, 128 B, 균등 1,024 key, 65,536 혼합 rounds, 5초 event-time window, 1초 watermark 지연. seed 41/42/43로 핵심 셀 3회 |
+| E1 탐색 후보 | 1,050 / 2,100 / 4,200 / 4,700 events/s. 각 P의 2,100부터 시작하고 안정이면 4,200, 불안정이면 1,050으로 두 번째 점을 잡는다. 4,700은 상한이자 대표 상위 점 검토 후보. 1,050과 2,100의 정상 여부는 E1에서 확인한다 |
+| 입출력 여유 상한 | 세 경량 대조에서 최저 실제 5,999.78 events/s. 1.25로 나눈 4,799.82 이하에서 목표 상한 4,700으로 채택 |
+| 시간·판정 | 짧은 탐색 30/90/5초, 장기 확증 90/300/10초, drain 최대 90초. 안정·제외 기준은 [M1 protocol](M1-PROTOCOL.md)과 [지표 사전](METRICS.md) 적용 |
+
+C0/C1은 같은 P=4·4,200 목표의 실측에서 graph와 TM 메모리·cpuset을 고정한 채 cpu.max 200000·400000 / 100000을 확인해 선정했다. 8-slot P=8 배치는 finite smoke와 relay에서 확인했다. 4,200 안정 근거는 현재 환경의 P=4·quota 2/4에 해당한다. 첫 E1 탐색점은 그 절반을 사용한다. 4,700은 경계 교정을 위한 상한이며, M1 pilot의 단일 비교로 P별 capacity를 확정할 수 없다. 실행과 한계는 [STATUS.md](STATUS.md)에 연결한다.

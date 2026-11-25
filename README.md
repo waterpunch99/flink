@@ -1,12 +1,25 @@
-# Flink Parallelism — Codex CLI 프롬프트 패키지
+# Flink Parallelism 벤치마크
 
-이 패키지는 실제 벤치마크 코드나 측정 결과가 아니라, Codex CLI가 프로젝트를 설계·구현·실행·검증하도록 하는 한국어 지침이다. 빈 프로젝트 또는 기존 저장소에 파일을 배치하되 기존 문서를 덮어쓰기 전 충돌을 확인한다.
+로컬 WSL2/Docker Desktop에서 Flink의 지속 처리량, CPU·operator 병렬성, Hot Key, 분산 집계를 비교하는 프로젝트다. 단계별 실행 상태와 실제 증거는 [STATUS.md](docs/STATUS.md)에 있다. [DESIGN.md](docs/DESIGN.md)는 자원·워크로드·비교 조건을, [METRICS.md](docs/METRICS.md)는 지표와 산식을 설명한다.
 
-- `AGENTS.md`: 모든 단계에 적용할 공통 프로젝트 지침
-- `docs/REQUIREMENTS.md`: 상세 명세서와 실험별 완료 기준
-- `docs/MILESTONES.md`: 7개 마일스톤과 의존성/위험/의사결정 gate
-- `PROMPTS.md`: M0~M6 실제 실행 프롬프트 및 실패 단계 복구 프롬프트
+## M1 재현
 
-저장소 루트에서 `codex`를 실행하고 PROMPTS.md의 M0 코드 블록을 복사한다. M0의 환경/예산/범위를 확인한 후 M1 요청을 전달한다. 이후 각 단계의 `docs/STATUS.md`와 gate를 확인하고 다음 프롬프트를 하나씩 전달한다. 새로운 세션에서도 같은 파일과 상태 문서를 재사용한다. 모든 단계를 한 번에 실행하지 않는다. Codex가 제안하는 외부 접근·설치·삭제·높은 부하 등 권한 요청은 내용을 검토한 뒤 판단한다.
+WSL2의 프로젝트 ext4에서 실행한다. runner가 Docker socket에 접근하고 Windows 가용 메모리와 VHD backing drive를 조회한다. 기존 컨테이너를 유지하면서 고유 Compose 프로젝트, topic, group 및 checkpoint 경로를 생성하고 종료 시 해당 임시 자원을 회수한다.
 
-현재 사용자의 실제 머신 사양, 버전 선호, 측정 시간, 운영 SLO는 제공되지 않았다. P, hot key 비율, 측정 시간, 반복/안정 기준은 환경 확인과 pilot 후 고정할 제안값이다. Java DataStream/Kafka/Docker 기반은 추천 기본안이지 강제사항이 아니다. 실험 결과는 이 패키지 작성 시점에 생성하거나 검증하지 않았다.
+```bash
+bash scripts/build.sh
+python3 -m unittest discover -s tests -v
+
+python3 scripts/run.py --phase smoke --scenario finite-p8 \
+  --cpu 2 --source-p 8 --keyed-p 8 --sink-p 8 --rate 120 \
+  --warm 15 --measure 45 --tail 5 --keys 32 --hot 800000 \
+  --rounds 65536 --latency-sample 16
+
+python3 scripts/analyze.py runs/smoke/<run_id>
+```
+
+빌드 이미지와 런타임 이미지의 고정 digest는 설계의 버전 잠금 표를 따른다. Docker 로컬 캐시에 이미지가 없으면 그 digest로 pull한다. runner stdout에 run ID가 표시된다. 해당 디렉터리의 `manifest.json`과 `raw/`는 원본 증거이며 재생성 명령이 해시를 확인한다. `derived/`의 JSON, CSV, SVG는 원본에서 재생성한다. `runs/`는 로컬 증거 디렉터리이며 Git에서 제외한다.
+
+이 작업공간의 M1 발행 예산은 사용을 마쳤다. 위 smoke를 다시 실행할 때는 별도 실행 예산과 새 작업공간을 사용한다. 기존 원본은 이곳에서 다시 분석할 수 있다.
+
+[pilot 실행 조건](docs/M1-PROTOCOL.md)과 [단계별 완료 기준](docs/MILESTONES.md)을 참조한다. 다음 단계는 선행 gate 확인 뒤 [PROMPTS.md](PROMPTS.md)의 해당 단계 요청으로 시작한다.
