@@ -1,6 +1,6 @@
 # Flink Parallelism 실험 설계 · M0
 
-2026-11-25 KST. 이 문서의 rate, 임계값, 자원 배분과 run 수는 **승인용 추정치**다. 실제 기동 검증과 그 한계는 [STATUS.md](STATUS.md)에 있다. 처리 capacity 측정은 M2부터 한다.
+2026-11-25 KST 수정안. 개인 기술 블로그에서 네 질문을 실측으로 설명하기 위한 설계다. 이 문서의 rate, 임계값, 자원 배분과 run 수는 **승인용 추정치**다. 실제 기동 검증과 그 한계는 [STATUS.md](STATUS.md)에 있다. 처리 capacity 측정은 M2부터 한다.
 
 ## 실험이 이어지는 방식
 
@@ -15,7 +15,9 @@
 
 ## 호스트에 맞춘 실행 단위
 
-WSL2 Ubuntu 26.04.1, x86_64 Ryzen 5 5600X(6코어/12스레드), Docker Desktop 29.4.0/Compose v5.1.2, cgroup v2. 엔진이 보고한 12 vCPU와 7.73 GiB는 WSL에서 본 값과 같다. 양쪽 메모리를 합산할 수 없다. 조사 당시 guest MemAvailable 6.21 GiB, swap 사용 0, 기존 PostgreSQL 컨테이너 1개였다. 벤치마크를 직렬 실행하고 기존 서비스를 조작하지 않는다. 프로젝트 ext4 여유 약 929 GiB, Docker overlay 약 953 GiB, Windows C: 약 163 GiB. 가상 디스크의 논리 여유와 실제 backing drive 여유를 모두 확인한다. 호스트 JDK/Maven은 없어 Linux 컨테이너에서 빌드한다.
+Ryzen 5 5600X 6코어/12스레드, 물리 RAM 16 GB급인 Windows 호스트에서 WSL2 Ubuntu와 Docker Desktop을 사용한다. 최초 M0 당시 VM의 7.73 GiB는 이전 관측이다. 재조사에서 Windows 현재 프로필의 `.wslconfig`는 `[wsl2]` 아래 `memory=10GB`, `processors=12`, `swap=2GB`였다. WSL `MemTotal`과 Docker `MemTotal`이 모두 10,429,927,424 B(9.71 GiB), 논리 CPU도 모두 12였다. **10GB 설정이 적용돼 있어 Windows 편집이나 WSL 재시작이 필요하지 않다.** WSL과 Docker가 보는 RAM은 같은 VM 예산이다. [Microsoft WSL 설정과 적용 시점](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)
+
+22:13 KST 조사에서 WSL MemAvailable은 8.50 GiB, swap 사용은 0이었다. Windows 가용 물리는 약 6.22 GiB, 프로젝트 ext4 여유 약 929 GiB, C 드라이브 약 161 GiB였다. 기존 PostgreSQL 한 개는 순간 표본에서 CPU 0.02%, 메모리 41.81 MiB였다. 실행 직전 다시 확인하며 Windows와 VM의 가용 메모리를 합산하지 않는다. 이전 Docker overlay 여유 측정과 현재 host 여유는 [조사 기록](STATUS.md)에 따로 남겼다.
 
 **버전 잠금**. 아래 SHA-256은 태그가 가리킨 linux/amd64 플랫폼 manifest다. Compose와 빌드는 `이름@sha256:…`로 고정한다. 빌드는 Maven 3.9.9, Java release 17, 런타임은 Flink 배포판 기본 module opens를 보존한다.
 
@@ -33,14 +35,19 @@ Java DataStream `flink-streaming-java`와 `flink-clients` 1.20.5는 provided, `o
 
 | 역할 | 개수 | CPU quota(코어 상당) | 컨테이너 RAM 상한 | 초기 세부 설정 |
 |---|---:|---:|---:|---|
-| TM | 1 | C0=1 또는 C1=2 | 2048 MiB | process 1536 MiB, network min=max 128 MiB, managed 0, HashMap state. metaspace 256, JVM overhead min=max 192, framework heap/off-heap 각 128, task off-heap 0 MiB이면 task heap 704 MiB |
-| JM | 1 | 0.5 | 1280 MiB | process 1024 MiB, standalone session, 정적 slots |
-| Kafka | 1 | 1 | 1024 MiB | heap 512 MiB, RF=1, min ISR=1, 비압축, log compaction 끔 |
-| producer·observer·수집 | 한 묶음 | 합계 1.5 | 합계 768 MiB | JVM heap 합계 384 MiB 이내, 역할별 process CPU도 기록. host 수집기 몫을 이 예산에 포함 |
+| TM | 1 | 1/2/4 중 M1에서 선정 | 3072 MiB | process 2560 MiB, HashMap, managed/task off-heap 0, network min=max 256, metaspace 256, overhead min=max 256, framework heap/off-heap 각 128 MiB. task heap 1536 MiB, JVM heap 합계 1664 MiB |
+| JM | 1 | 0.5 | 1280 MiB | process 1024 MiB. 단일 job, 고정 scheduler/slots |
+| Kafka | 1 | 1.25 | 1536 MiB | heap 640 MiB, 나머지는 native/page cache 여유. KRaft, RF=1, min ISR=1, 비압축, compaction 끔 |
+| producer + output observer | 1 | 1 | 768 MiB | 한 JVM의 독립 송신·관측 루프, heap 384 MiB. 역할별 thread CPU는 보조 지표 |
+| 수집기 | 1 | 0.25 | 256 MiB | Python 경량 수집. Docker/cgroup 조회용 host-side 프로세스 포함 예산. 실행 시 실제 RSS·CPU와 제한 적용 범위를 기록 |
 
-M1에서 producer와 observer는 같은 JVM의 독립 루프로 둘 수 있으며 process 공유 시 thread CPU는 보조 추정으로 표시한다. 수집기는 각 역할의 실제 범위와 중복 없는 합계를 기록한다. 프로젝트 동시 상한 **5코어 상당·5 GiB**, build는 cluster를 내리고 최대 2코어·2 GiB에서 수행한다. WSL/Windows와 기존 서비스에 여유를 남긴다. 고정 슬롯 4개, 모든 operator의 maxParallelism=128, 한 slot-sharing group, 모든 비교에서 operator chaining 비활성, streaming 모드, 고정 병렬도 스케줄링. CPU 테스트에서는 TM 컨테이너만 fresh 기동한다. JVM의 quota 자동 감지로 GC worker까지 바뀌는 것을 막기 위해 TM의 `-XX:ActiveProcessorCount=2`와 GC 종류(G1)를 고정하고 실제 JVM flags를 남긴다. CPU affinity는 현재 허용 집합 0–11을 유지해 공유 VM에서 관측한 quota 효과로 해석한다. JVM 실효 메모리와 network buffer 수는 시작 로그로 검산한다.
+합계 **6.75 GiB**, TM quota에 따라 **4/5/7코어 상당**이다. 컨테이너 limit과 host-side 수집기의 할당/실소비를 구분해 합산한다. build는 cluster를 내리고 2코어·2 GiB 이내에서 수행한다. 6.75 GiB는 조사 시점 VM 가용량 대비 약 1.75 GiB 여유를 둔 상한이다. 7.5 GiB까지 선점하면 Windows 메모리 압박과 기존 서비스 변동을 감당할 여지가 줄어든다. 최대 quota 합계 7은 논리 CPU 시간의 상한이다. SMT를 공유하는 물리 6코어에서 7개의 전용 코어를 확보한 것으로 해석할 수 없다.
 
-run마다 Compose 렌더 결과, Docker inspect의 NanoCpus/Memory, TM 내부 `cpu.max`, `cpuset.cpus.effective`, `memory.max`, REST slots/vertex P/subtask→TM/edge를 저장한다. 같은 슬롯에 서로 다른 vertex의 subtask가 들어갈 수 있다. slots 합계를 코어 수로 환산하지 않는다. quota·P·chain·slot-sharing 또는 실제 배치가 설계와 다르면 비교를 보류한다. M1은 C 1/2 × keyed P 1/4의 저부하 검산을 포함한다. P가 달라질 때 forward/rescale 등 비-keyed edge가 바뀌면 plan과 bytes를 함께 보고한다.
+**슬롯과 JVM.** TM 1개, slots 8개, 동일 slot-sharing group, maxParallelism=128, chaining 해제, 고정 P·streaming 모드로 운용한다. Flink 1.20.5의 메모리 계산기는 이 설정에서 `taskmanager.cpu.cores=8.0`을 산출했다. 이는 slot에서 유도된 scheduler 자원 표현이고, OS cpu.max와 실소비 cpu.stat은 각각 따로 확인한다. network 256 MiB는 segment 32 KiB일 때 전체 8192개 상당이다. per-edge 채널 수·필요 buffer와 local forward 비용은 graph마다 달라 M1의 P=8 배치와 M5의 추가 shuffle에서 검증한다. [Flink 1.20 network buffer](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/deployment/memory/network_mem_tuning/)
+
+TM에는 기존 `-XX:ActiveProcessorCount=2`, G1을 유지하고 `-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1`을 명시한다. quota를 4로 늘려도 JVM 자동 감지로 GC/공용 pool 크기까지 변하지 않게 한다. Flink task thread는 P에 따라 별도로 실행된다. 이 고정값이 quota 1에서는 경합을, quota 4에서는 GC 병렬성 제한을 만들 수 있어 GC 시간·pause·throttle을 함께 공개한다. 같은 CPU affinity 0–11, TM 메모리와 JVM flags를 모든 비교에 사용한다. [Java 17 ActiveProcessorCount](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html#advanced-runtime-options-for-java)
+
+run마다 Compose 렌더·Docker NanoCpus/Memory·TM의 cpu.max/cpuset/memory.max·실효 JVM 설정·REST의 사용 가능 슬롯과 vertex/subtask→TM 배치를 저장한다. quota만 바꾸는 쌍에서는 나머지 JVM/graph가 같아야 한다. P가 바뀌어 생긴 forward/rescale 변화는 graph와 bytes로 표시한다. 최초 M0는 실제 P=1/2까지만 확인했다. 수정 M0는 quota 4·3 GiB와 8-slot 설정 계산만 검산했다. P=8 운영 가능성의 판정은 아래 M1 gate에 둔다.
 
 Checkpoint는 aligned exactly-once snapshot 모드, interval 30초, timeout 60초, 동시 1개, 완료 2개 보관, 프로젝트 ext4의 run별 filesystem 경로를 JM/TM에 같은 경로로 마운트한다. incremental snapshot과 unaligned checkpoint는 끈다. 재시작 없음, autoscaling·reactive mode 없음. KafkaSink는 AT_LEAST_ONCE와 acks=all, producer idempotence 사용. 성능 run에서 restart나 중복 결과를 허용해 정답으로 간주하지 않는다. 장애 복구 보장은 별도 실험이다.
 
@@ -48,7 +55,7 @@ Checkpoint는 aligned exactly-once snapshot 모드, interval 30초, timeout 60�
 
 - 초기 payload 128 B 고정 이진 형식, schema version·event_id(연속 64비트)·원래 정수 key·event_time_ms·생성/전송 wall time·부호 있는 정수 value·padding. key 공간 1,024개, value 범위 ±1,000. 길이·cardinality·seed·분포·work rounds·rate를 설정으로 저장한다. event time은 run 기준 epoch(5초 경계)에 예정 송신 간격과 seed 기반 0~100 ms 지터를 적용한다. 초반 epoch 전으로 넘어가는 경우도 같은 바닥 나눗셈으로 처리한다. wall time은 지연 측정 전용이다. 비교 seed가 같으면 상대 event time·key·value·payload 길이가 같다.
 - producer는 monotonic clock의 예정 시각에 비동기 송신하며 Flink 진척·lag를 기다리지 않는다. bounded inflight queue가 차거나 마감에 뒤처지면 지연·미달을 계수하고 무제한 catch-up burst를 금지한다. callback 성공 건 기준 실제 입력률, attempted/failed, Kafka client retry·buffer wait와 partition별 ack를 남긴다. 단일 producer, acks=all, idempotence, batch/linger(16 KiB/5 ms), compression=none 고정.
-- Kafka input 8 partitions, output 4, auto-create/discovery 끔. 명시적으로 `partition=event_id % 8`을 선택한다. payload key와 salt는 서로 다른 seed domain의 hash로 뽑는다. uniform은 전체 key에서 균등, hot은 확률 h로 key 0, 나머지는 1..1023에서 균등. source P≤4이며 실제 split 배정을 저장한다. producer·broker histogram, source split별 rate, Flink의 정수 key hash→key-group→subtask 예상표와 같은 key를 처리한 실제 subtask index·건수를 대조한다. tuple salt도 실제 직렬화 타입/hash로 검산한다. [Flink 1.20.5 KeyGroupRangeAssignment](https://github.com/apache/flink/blob/release-1.20.5/flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyGroupRangeAssignment.java)
+- Kafka input/output 각 8 partitions(P=8에서도 split을 하나씩 배정할 수 있고 sink 대조에도 8개 사용), auto-create/discovery 끔. 명시적으로 `partition=event_id % 8`을 선택한다. payload key와 salt는 서로 다른 seed domain의 hash로 뽑는다. uniform은 전체 key에서 균등, hot은 확률 h로 key 0, 나머지는 1..1023에서 균등. source P≤8이며 실제 split 배정을 저장한다. producer·broker histogram, source split별 rate, Flink의 정수 key hash→key-group→subtask 예상표와 같은 key를 처리한 실제 subtask index·건수를 대조한다. tuple salt도 실제 직렬화 타입/hash로 검산한다. [Flink 1.20.5 KeyGroupRangeAssignment](https://github.com/apache/flink/blob/release-1.20.5/flink-runtime/src/main/java/org/apache/flink/runtime/state/KeyGroupRangeAssignment.java)
 - 원본마다 같은 정수 혼합 루프를 한 번 수행한다. rounds 초기 후보 32/128/512를 M1에서 낮은 부하로 교정한다. 결과의 하위 16비트도 window checksum으로 합산해 observer에서 확인한다. 모든 구조에서 최종 `(key,start,end,count,sum(value),sum(check))`는 동일해야 한다. 거부된 late 레코드는 별도 계수한다. per-event CPU는 A/B의 keyed 집계, C의 salted partial, D의 local partial에서 실시한다. merge는 이미 계산한 정수 델타만 더한다. 이 선택으로 E3에서 한 key에 집중되는 CPU 비용과 E4에서 그 비용을 옮긴 효과를 관찰할 수 있다. 이 합성 CPU 작업의 운영 대표성은 미검증이다.
 - window는 UTC epoch 기준 5초 tumbling `[start,end)`, end−1 ms에서 최종 1행, early firing 없음, allowed lateness 0. source split별 1초 bounded out-of-orderness, watermark 발행 주기 200 ms. 기본에서는 자동 idleness 제외를 끄고 빈 split이 watermark를 막는 구간도 기록한다. 열린 window에 대한 순서가 바뀐 이벤트는 수용한다. 이미 닫힌 window 입력은 side output/카운터로 확인한다. 성능 입력은 허용 지터 안에서만 만들고 late drop 0건을 요구한다. 의도적 late fixture는 모든 경로에서 watermark가 해당 경계를 지난 것을 확인하고 주입한다. idle 후 재개와 영구 빈 split을 별도 fixture로 검증한다.
 - topic/group/output/checkpoint는 run마다 새로 만든다. producer가 보낼 event 수와 라우팅이 정해지므로 **빈 input topic**의 partition별 시작 0 및 exclusive stop offset을 제출 전에 계산할 수 있다. STREAMING 모드의 `KafkaSourceBuilder.setBounded(OffsetsInitializer.offsets(stopMap))`를 사용한다. 실제 end offset이 아직 0인 상태에서 미래 stop까지 읽는 동작, empty split, 시작 전 READY와 종단 watermark를 M1에서 시험한다. 목표 부하 종료 후 ack를 회수하고 stopMap=broker end와 reader 도달을 확인한다. terminal watermark로 마지막 window까지 닫고 bounded job FINISHED, sink flush와 observer의 output end 도달 후 정답을 비교한다. 측정 중 Kafka를 미리 채우지 않는다. 전송 실패로 stop에 미달하거나 제한 시간 내 종료하지 못하면 원인을 남기고 cancel한다. [Connector 3.4.0 bounded source API](https://github.com/apache/flink-connector-kafka/blob/v3.4.0/flink-connector-kafka/src/main/java/org/apache/flink/connector/kafka/source/KafkaSourceBuilder.java) · [Flink 1.20 windows](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/dev/datastream/operators/windows/)
@@ -87,32 +94,83 @@ Offset 보정은 connector 버전에 의존한다. checkpoint의 업로드 크�
 ### 실행 구간과 안정성 초안
 
 1. Fresh graph/state/offset, slots·quota·clock·disk 확인 후 READY에서 입력을 시작한다. smoke는 기능만, M1 pilot과 본 단계 범위 탐색은 각 4분 예산(예: warm-up 30초, 관측 90초, 나머지 기동/drain)으로 구분한다. 본 확증은 warm-up 90초 + 정상 300초 + 10초 같은 rate의 tail + 최대 90초 drain, 기타 기동/정리 포함 계획 9분, hard timeout 10분이다. 정상 종료 경계의 stop/flush와 terminal watermark는 정상 구간 밖에 둔다.
-2. M1에서 먼저 broker/producer 단독과 source→parse→경량 pass-through→같은 Kafka sink/observer의 headroom을 검증한다. 후보 중 직렬 입출력 대조인 source/sink P=1을 포함한다. 집계 부하 상한 8,000 events/s의 1.25배인 최대 10,000에서 actual·offset·CPU·sink 처리 확인. 이 여유가 안 나오면 검증된 headroom/1.25 이하로 부하를 낮춘다. pass-through는 출력이 원본 수만큼 발생하므로 sink의 보수적 대조다. 포화 원인이 불분명하면 동일 source/sink P의 대조를 사용한다.
+2. M1의 producer→Kafka 단독, pass-through P=1 및 P=8에서 정상 구간 내 ack/target, partition progress, 원본 처리·output 관측, CPU/BP/GC·backlog를 검산한다. 보수적으로 낮은 TM quota에서 입출력 경로를 검증한다. 통과한 actual 중 각 경로의 최고값을 H로 적고, 공통 부하 상한은 **min(H_producer, H_pass1, H_pass8)/1.25 이하** 및 디스크 허용 범위로 잠근다. P=8 제외 시 채택할 상단 P의 pass-through로 다시 검증한다. 중간 P나 다른 구조에서 source/sink 포화 징후가 있으면 동일 P의 경량 대조 없이는 operator capacity를 주장할 수 없다. 8,000 events/s는 이전 산정 예시다. headroom을 연장하려면 먼저 더 높은 실제 throughput에서 같은 대조와 디스크 계산이 필요하다.
 3. 정상 구간 전체 actual/target 0.95~1.05, rawApplied rate/actual ≥0.99, 오류·restart 0, 정상 구간 완료 checkpoint ≥6·실패 0, post-drain 정확성 모두 충족해야 안정 후보다. read lag·ACK−rawApplied에 대해 5초 표본의 OLS 기울기 ≤ max(1 event/s, actual×0.005), 마지막 60초 평균−처음 60초 평균 ≤ max(8 events, actual×1초)를 **모두** 요구한다. 닫힌 window별 ACK−최종 공개 count의 잔여 추세도 같은 단위/구간으로 검사한다(상대 window 경계·동일 관측 지연으로 정렬). 지연된 window가 계속 늘면 실패다. 열린 window를 제외한 잔여는 source watermark만으로 자르지 않고 producer 예정 시각이 끝난 window와 sink의 공개 진척도 함께 비교해 watermark 정체를 검출한다. 짧은 탐색은 90초 관측 중 완료 checkpoint ≥2를 기능 기준으로 사용하고 그 결과는 경계 후보 선정에만 쓴다. 300초·완료 ≥6·3반복의 capacity 판정은 장기 확증에 적용한다. 초기/후기와 전체 기울기를 모두 남긴다. 임계값은 M1 안정/과부하 pilot으로 측정 잡음을 점검한 뒤 M2 전에 동결한다.
 4. 정상 입력을 냈지만 처리·backlog·checkpoint가 과부하로 무너지면 VALID_UNSTABLE, 모두 충족하면 VALID_STABLE. producer 미달·설정/계측 오류·외부 경합은 INVALID, 정답 오류는 INVALID_CORRECTNESS로 원인 조사, 안전 중단은 ABORTED와 마지막 관측·원인을 남긴다. producer가 시스템 한계인 지점도 보고한다. SLO 없는 latency는 분포로만 비교한다. 안정과 불안정이 섞이면 경계 불확실로 남긴다.
-5. seed 41/42/43을 조건 간 매칭하고 각 seed block 내 확증 순서를 사전에 난수 순열로 저장한다. 탐색은 낮은 rate부터 fresh run으로 증가 후 경계 이분. capacity는 **3/3 안정인 가장 높은 시험 조건의 실측 입력률**(중앙값·범위와 개별 actual), 바로 위 불안정 입력률 및 유효 n과 함께 표시한다. 안정점만 있으면 하한 ≥, 첫 점부터 불안정이면 상한만 남긴다. 같은 부하 비교는 같은 목표 외에 paired actual 차이 ≤2%를 요구하고 효율은 안정·동일 처리량끼리만 비교한다. 기준 변경·코드 변경으로 비교가 깨지면 영향군 전체 재검증 또는 결론 보류다.
+5. seed 41/42/43을 조건 간 매칭하고 각 seed block 내 확증 순서를 사전에 난수 순열로 저장한다. 탐색은 낮은 rate부터 fresh run으로 증가 후 경계 이분. capacity는 **3/3 안정인 가장 높은 시험 조건의 실측 입력률**(중앙값·범위와 개별 actual), 바로 위 시험점에 탐색/장기 여부·실제 안정/불안정 횟수와 유효 n을 붙인다. 탐색 상단만 있으면 장기 확증된 capacity는 하한으로 표시한다. 안정점만 있으면 하한 ≥, 첫 점부터 불안정이면 상한만 남긴다. 같은 부하 비교는 같은 목표 외에 paired actual 차이 ≤2%를 요구하고 효율은 안정·동일 처리량끼리만 비교한다. 기준 변경·코드 변경으로 비교가 깨지면 영향군 전체 재검증 또는 결론 보류다.
 
-## 후보 매트릭스와 직렬 실행 예산
+## 마일스톤별 매트릭스와 선택 규칙
 
-모든 수치는 상한 내 배치 계획이다. 초기 rate 후보는 250, 500, 1k, 2k, 4k, 8k events/s이며 M1 범위 결과로 시작점을 고른다. 한 P당 최대 4개 탐색점을 배증/이분에 쓴다. E1 C0=1, 전체(source/parse/keyed/sink) P=1,2,4. P0/P1은 인접한 검증 P 중 E1 병목이 관측된 기준/확장 쌍으로 선택하고 선택 이유를 실행 전에 기록한다.
+아래는 승인 시 적용할 **신규 실행 횟수**다. 재사용한 run은 원래 ID로 한 번만 센다. 숫자는 결과를 보기 전에 배정하며, 핵심 셀마다 seed 41/42/43의 fresh 장기 run 3회를 둔다.
 
-| 단계 | 탐색·smoke/pilot 예산 | 독립 장기 run 예산 | 산출 기준 |
+| 단계 | 짧은 실행 | 장기 실행 | 배정과 다음 결정 |
 |---|---:|---:|---|
-| M1 | 8 | 0 | 저율 CPU/P 네 조합, 고정/과부하, headroom·수집·정리. 작은 유한 fixture는 기능 검사 |
-| M2/E1 | 3 P × 4 = 12 | 3 P × 2 경계 × 3 = 18 | P×rate 표, 안정/경계/과부하 시계열. speedup=Cp/Cbase, 증분=Cp/Cprev−1, 병렬 효율=speedup/(P/Pbase) |
-| M3/E2 | 5조건 × 4 = 20 | 5 × (2 경계 + 1 공통 부하) × 3 = 45 | (C0,P0), (C0,P1), (C1,P0), (C1,P1)은 병목만 변경, 나머지 P=P0. 다섯째는 C0·전체 P1. E1 증거와 코드/graph가 같아도 이 예산은 재실행 허용. 공통 부하는 가장 낮은 안정 경계의 약 80%에서 선택 |
-| M4/E3 | 최대 4 | 2 P × (uniform, 25%, 50%, 80%) × 3 = 24 | E2의 고정 C, source/parse Pu=P1, sink도 고정, keyed P0/P1. 공통 rate는 uniform P0 안정 경계 인근에서 선택. subtask별 input/busy/BP·CV/heatmap, latency/lag. 공통 부하와 병목 재현 조건을 E4로 전달 |
-| M5/E4 | 최대 4 | A/B/C/D × 3 = 12 | E3 동일 C/분포/rate/seed/Pu/sink. 네 군의 정답, 성능과 원본당 비용. 필요 시 한정된 탐색 4점, 미확증 capacity는 탐색 표시 |
-| M6 | clean smoke 1 | 대표 재검증 1 | 같은 raw에서 표·그래프 재생성, 대표점 정합성 |
-| **합계** | **49** | **100** | **최대 149 run**, 본 실험 핵심 셀 n=3. 단계 중단 시 미실행 표기 |
+| M1 공통 검증 | 7 | 0 | 소량 end-to-end 1, producer/Kafka 1, 양 끝 P의 pass-through 2, 같은 keyed P에서 TM quota 1/2/4 pilot 3. headroom과 안전 조건을 동결 |
+| M2/E1 | 8 | 15 | 전체 P=1/2/4/8 각각 탐색 2점. P별 최고 안정 후보 4×3, 대표 P0의 바로 위 과부하 후보 1×3 |
+| M3/E2 | 1 | 21 | 고부하 후보 점검 1. 공통 부하에서 2×2와 전체 P 증가 5×3. 대표 고부하에서 CPU만 증가, 병목 P만 증가 2×3 |
+| M4/E3 | 1 | 15 | 같은 부하에서 uniform·80%는 P0/P1 양쪽, 50%는 P0까지 총 5셀×3. 50%·P1은 짧은 탐색 1 |
+| M5/E4 | 0 | 6~12 | C/D 각각 3. A/B는 각각 기존 3회의 동등성 전체를 확인하거나 해당 셀 3회 새로 측정. 기본 예산에는 A/B 재측정 전부 포함 |
+| M6 감사 | 1 | 1 | clean smoke와 대표 run 재검증. 표·차트 재생성은 별도 시간에 포함 |
+| **계획** | **18** | **58~64** | **76~82회**. E4 A/B 모두 새로 측정하면 82회 |
 
-E2는 CPU 증가당 capacity 개선율 (Ccap1/Ccap0−1)/(quota1/quota0−1), 목표를 만족한 최소 *시험* quota와 P, targeted P 대 전체 P의 upstream/downstream 변화를 보고한다. E3는 단순 hot 집중과 capacity 제한(같은 actual에서 uniform 안정→hot 불안정)을 구분한다. E4의 local forward, partial map, 추가 operator·버퍼와 원래 key merge CPU도 비용이다. 세 단계 공통 부하의 분모는 성공한 원본 events/s다.
+### M1에서 확정할 자원과 부하
 
-- 짧은 run 49×4분 + 긴 run 100×9분 = **18시간 16분** 계획. hard timeout 짧은 5분/긴 10분을 모두 쓰면 20시간 45분. 전체 실험 실행 예산 **24시간**에 이미지/구동·기능검사·검증·재생성 여유 포함(코드 작성 및 승인 대기 제외). 장비 하나에서 직렬로 여러 세션에 나눠 수행한다. 실패·재실행도 배정된 run/시간에서 차감하며 셀을 채울 수 없으면 PARTIAL/재승인이다. 외부 인프라 비용 0원, 전력·개발 시간은 별도다.
-- 최고 본부하의 400초 입력 × 8,000 × 128 B = 409.6 MB(0.38 GiB)/run. Kafka record·index·segment 여유 2배로 입력 0.77 GiB, 정상 output 상한 대략 1,024 key × 81 windows × 64 B ≈ 5.1 MiB(레코드 overhead 별도). pass-through에서는 output이 원본 수까지 늘어 양쪽 topic을 예산에 넣는다. 누적 입력 payload는 100개 장기 run이 모두 상한이면 약 38 GiB를 **순차 기록**한다. 실제 파일 증가량은 pilot에서 계측한다.
-- 디스크 동시 상한 **20 GiB**. 공식 이미지·Maven/build cache 5, 활성 Kafka 입·출력/segment 3, checkpoint·임시 파일 2, 전체 불변 raw/derived 8, 여유 2 GiB. raw는 완전한 최종 결과·참조 비교·histogram·시계열·표본·설정·로그를 압축 보존하고, 입력은 seed/ID 범위·schema·hash·ack 예외로 재생한다. 장기 run당 보존 50 MiB 전후를 가정해 100개 약 4.9 GiB. headroom 대조의 원본 크기 출력은 스트리밍 검증·checksum·오류 표본을 보관한다. project 전용 topic만 run 종료 검증 후 회수한다. 측정 도중 retention으로 입력을 잘라내지 않는다.
-- 시작 전 VM 가용 메모리 ≥6 GiB, Docker/작업 FS와 실제 backing drive 여유 ≥30 GiB를 확인한다. 실행 중 5초마다 메모리·swap·디스크/프로젝트 사용량과 경과를 관측한다. MemAvailable <1 GiB가 15초, 지속 swap-out 15초, OOM, 실제 여유 <15 GiB, 프로젝트 18 GiB(정리 여유 2 GiB 확보), 해당 run timeout, 전체 상한 도달 시 신규 발행을 중지한다. 호스트의 다른 부하가 지속되면 대기해 재시도한다. backing 위치 미확인이면 M1 시작 전 Docker Desktop 저장 위치를 확인한다.
+- 기능 smoke에서 정답·drain·checkpoint·계측·정리와 저율 8-slot 배치를 확인한다. headroom pilot은 디스크와 예상 부하를 기준으로 낮은 부하부터 올려 후보를 정하고 일정 부하 구간을 별도로 보존한다. 단독 producer 시험은 Flink checkpoint 기준 적용 대상 밖이다. 짧은 ramp·산술 fixture·단위 테스트는 capacity 표본 수에 넣지 않는다. 새 job으로 성능 조건을 추가하면 예비 run을 차감한다.
+- quota pilot 3개는 Pu와 keyed P(초기 4), seed, workload 강도와 입력 계획을 맞춰 cgroup/graph 적용, 정상/작은 과부하에서 TM busy·BP·실소비·throttle 및 다른 구성요소의 여유를 확인한다. 기본 비교 후보는 **2→4**다. 4코어에서 지속적인 호스트 경합이나 producer/broker/sink 미달로 병목을 분리할 수 없으면 **1→2**를 선택한다. 선택한 쌍의 낮은 quota를 E1의 고정 C0, 높은 quota를 E2의 C1으로 잠근다. 어느 쌍도 유효하지 않으면 M1 PARTIAL. rounds는 입출력 여유 안에서 keyed 병목을 관측할 수 있는 최소 후보로 고정한다. 교정이 더 필요하면 예비 run을 사용하고 바뀐 조건의 대조를 다시 검증한다.
+- P=8에서 split/slot 배치 실패, buffer 부족, 지속 GC·swap, 비집계 경로 포화가 있으면 로그·graph·다른 P와의 차이를 남긴다. runner 오류를 먼저 고치고, 자원 한계이면 상단 후보를 P=4로 낮춰 그 입출력 여유를 확인한 뒤 M1에서 잠근다. 제외된 P=8은 시스템 한계 또는 미검증이다. headroom이 충분한데 keyed 집계가 과부하인 경우는 유효한 관측으로 보존한다. 재선정한 C/P와 사유를 M2 진입 전에 공개한다.
+
+### 확증할 비교와 결론의 범위
+
+**E1.** 모든 operator와 source/sink P를 함께 변경한다. 각 P의 첫 탐색점은 M1에서 관측한 안전한 입력, 둘째는 actual·lag·CPU를 보고 사전에 정한 배증(상한 내) 또는 알려진 안정/과부하 사이 중점으로 잡는다. 각 P에서 가장 높은 안정 후보를 3회 확인한다. 확장 가능한 인접 P쌍 중 source/sink 여유와 keyed 병목 증거가 있는 가장 작은 P를 대표 P0로 정하고 다음 P를 P1로 둔다. 이 선택을 장기 과부하 검증 전에 기록한다. P0의 첫 상위 과부하 후보를 3회 확인한다. 예산 안에서 상단이 안 보이면 최고 시험점의 하한만, 혼재하면 개별 결과와 불확실성을 낸다. 불안정 결과를 빼고 다른 seed로 채우지 않는다. 기준과 비교 P가 모두 장기 경계로 뒷받침될 때 speedup, 증분 개선율, speedup/(P/P기준)을 계산한다. 하한끼리의 비율을 포화 capacity 비율로 쓰지 않는다.
+
+**E2.** baseline=(C0,P0), targeted=(C0,P1), CPU=(C1,P0), both=(C1,P1)의 병목 외 P는 모두 P0. 다섯째는 C0에서 source/parse/keyed/sink 전체 P1이다. 공통 부하는 E1 baseline 안정점의 약 80% 이하에서 headroom과 다섯 조건의 예상 처리 범위를 보고 동결한다. 5×3 비교는 같은 actual(쌍별 차이 ≤2%)에서 raw throughput, TM CPU-seconds/원본 수와 그 역수, quota, throttling, GC, latency, Busy/BP를 비교한다. 불안정 셀도 표에 남긴다. 동일 처리량 효율과 최소 검증 quota 주장은 실제로 같은 처리량·안정 기준을 충족한 셀에 한한다.
+
+별도의 높은 부하는 E1 baseline의 대표 상위 시험점을 우선한다. 짧은 점검으로 headroom을 확인하고 **같은 고부하**에서 targeted와 CPU만 증가한 조건을 각각 3회 검증한다. 동일 조건의 E1 baseline/전체 P1은 원래 ID로 연결한다. 기준군 3/3 불안정·변경군 3/3 안정이라면 해당 부하에서 안정 처리 여부가 달라졌다고 말할 수 있다. 최고 안정점과 상단까지 확보된 비교에만 capacity 증가율과 할당 코어당 capacity를 제시한다. 같은 P에서 CPU 증설 대비 개선율은 (capacity1/capacity0−1)/(quota1/quota0−1)로 계산한다. 나머지 셀은 최대치 N/A, 검증된 하한이나 탐색 범위를 별도로 제시한다. 공통 고부하 기준군을 재사용할 수 없으면 예비 3회로 보충하거나 독립된 절대 관측으로만 보고한다.
+
+**E3.** E2에서 검증한 자원과 E1의 가능한 P 중 입출력 여유가 있는 인접 P0/P1을 선택한다. E3의 P0는 최소 2로 잡아 균등 입력에서도 subtask 간 편차를 비교할 수 있게 한다. E2와 P쌍이 달라지면 이를 명시하고 서로 다른 graph의 수치를 직접 대입하지 않는다. source/parse Pu=P1 및 sink P를 고정한다. uniform P0가 안정일 것으로 예상되는 E1/E2의 검증 부하 안에서 한 rate를 정해 50%·P1 탐색 후 장기 실행 전에 잠근다. 25% 조건은 기본 배정에서 제외한다. 중간 집중도 효과는 P0에서, P 확장의 효과는 uniform과 80%에서 각각 3회로 비교한다. producer key 및 partition histogram, source별 속도, hot key의 실제 subtask 배정과 input/busy/BP 분포·CV, p50/p95/p99·lag를 함께 제시한다. 동일 rate에서 집중만 관측되면 capacity 한계로 확대 해석하지 않는다.
+
+**E4.** E3의 80% 쌍을 우선하고, 다른 분포가 선택되면 workload·근거를 먼저 기록한다. A/B/C/D 모두 동일 부하·자원에서 전체 key/window 정답을 통과해야 한다. M5 기능 fixture는 네 군에 수행하며 per-event CPU·partial flush·local/remote shuffle·state proxy·checkpoint·CPU와 latency를 함께 비교한다. 열린 window·key cardinality를 맞춘다. variant별 최대치 재탐색과 salt 수 sweep은 기본 배정에서 제외한다. 병목이 재현되지 않으면 동일 조건의 비용·관측 결과만 보고한다.
+
+### 단계 간 재사용 판정
+
+E1→E2 또는 E3→E4에서 동일한 **셀 단위**로 원본 manifest를 조인한다. 세 seed 각각에 대해 아래 항목이 일치해야 한다.
+
+1. 실행 코드/실제 배포 JAR SHA-256와 의존성·이미지 digest, 입력 생성기·계측·판정 코드 및 설정. M5에서 C/D를 추가해 A/B까지 새 JAR로 배포하면 기존 A/B의 소스가 비슷해도 재측정한다. M5 변경을 미리 구현할 필요가 없다.
+2. UID·edge·partitioner·chaining·slot-sharing·배치 등 물리 graph(새 run ID 등 실행 식별자 제외), 모든 P 및 maxP, source/sink P, CPU quota/affinity·TM 수·RAM·JVM·GC와 호스트 여유 조건.
+3. 분포·salt 해당 여부·seed·원본 ID 범위·상대 event time·payload·rounds, partition/routing·offset 범위, window/watermark, backend·checkpoint 및 sink 동작. 동일 target과 paired actual 차이 ≤2%, 각 run 목표 오차 ±5%를 모두 확인한다.
+4. warm-up/정상 300초/tail/drain 규칙, 샘플링·필수 지표 coverage와 post-drain 정답, phase=장기 확증, 유효한 독립 3회. VALID_UNSTABLE도 원인·정확성·비교 가능성이 충족되면 포함한다. 실패 표본을 숨기거나 pilot을 승격하지 않는다.
+
+일치·불일치 필드, 원 run ID, 새 확인 대상과 판정 이유를 결과표에 남긴다. E3의 50%·P1 짧은 run은 장기 B로 쓸 수 없다. 세 seed 중 하나라도 비교할 수 없으면 해당 A 또는 B 셀 3회를 새로 수행한다. 재사용한 표본은 새 독립 반복으로 세지 않는다. 기존 M0 probe는 환경·지표 가용성 근거로만 사용한다.
+
+## 실행 시간·저장량·중단 한도
+
+| 배정 | 실행 수 | 직렬 예상 시간 |
+|---|---:|---:|
+| 짧은 실행(탐색·pilot·smoke) | 18 | 18×4분 = 1시간 12분 |
+| 장기 실행(E4 A/B 모두 재사용 / 모두 새로 측정) | 58 / 64 | 각 9분, 합계 8시간 42분 / 9시간 36분 |
+| 기본 합계 | 76 / 82 | **9시간 54분 / 10시간 48분** |
+| 별도 예비 | 최대 3 | 장기 기준 계획 +27분, timeout 기준 +30분 |
+
+성능 pilot과 M6 대표 재검증을 포함하고 기능 smoke 두 건을 빼면 성능 실행 **74~80회**다(M2~M5 신규 67~73회). 무재사용 기준 82회와 예비 3회를 더한 **절대 상한 85회**, 전체 **14시간**이다. 예비는 무효/중단 원인 수정·필수 headroom 또는 대표 경계 확인에 우선 사용한다. 한 셀을 추가 확증하면 3회를 모두 쓴다. 정상적으로 관측된 불안정이나 혼재를 무효 처리해 반복을 교체하지 않는다. 재사용으로 절약한 6회는 기본적으로 절약분으로 남긴다.
+
+hard timeout을 모두 써도 18×5 + 64×10 + 3×10 = 760분(12시간 40분)이다. 나머지 80분에는 build·기동·유한 정답검사·분석 재생성·정리를 포함한다. 코드 작성 시간과 사용자 승인 대기는 제외한다. run 수와 누적 실행 시간 중 먼저 도달하는 한도에서 중단한다. 측정 300초, 오류 원본, 정답 대조는 예산 조정 대상에서 제외한다. 운영 인프라 사용료는 0원이다.
+
+**디스크 20 GiB.** 이미지/build cache 5, 활성 Kafka 3, checkpoint/임시 2, 불변 raw/derived 8, 정리 여유 2 GiB. 장기 run의 입력 payload는 `400초 × actual events/s × 128 B`, 집계 output은 대략 `81 windows × 1024 keys × 64 B` 이내(빈 window·지터 경계에 따라 다름). 예를 들어 10,000 events/s면 입력만 512 MB이고 동일 길이 pass-through 출력도 있으면 양쪽 합계 1.024 GB다. 이 수치는 예산 계산 예시다. 각 run 전에 예상 input/output 길이·segment/index·잔존 topic과 pilot에서 관측한 저장 배율을 적용해 활성 3 GiB 이내인지 확인한다. 넘으면 rate 상한을 낮춘다. 50 MiB/run 보존 가정에서 85회는 약 4.15 GiB이며 파일 실측치로 잔여 예산을 갱신한다. 정상 측정 중 retention 삭제를 막고 post-drain 검증 후 해당 run 임시 데이터만 회수한다.
+
+**시작/중단.** stack 기동 전 VM MemAvailable ≥7.75 GiB(프로젝트 6.75 + 여유 1), Windows 가용 물리 ≥4 GiB, 프로젝트/엔진 FS와 실제 VHD backing drive 여유 ≥30 GiB를 확인한다. stack 기동 후에는 VM·Windows 여유, 기존 서비스와 비프로젝트 CPU를 idle 기준과 비교한다. 5초 주기로 monitor하며 VM MemAvailable <1 GiB 또는 Windows 가용 <2 GiB가 15초, 지속 swap-out 15초, OOM, 디스크 여유 <15 GiB, 프로젝트 사용량 ≥18 GiB, run/총시간 제한에 도달하면 신규 발행을 멈춘다. Windows page-in·가용량, cgroup throttling·memory.events, GC, broker/producer/observer CPU로 호스트 교란과 TM quota 포화를 구분한다. 정상화되지 않으면 해당 run을 보존하고 다음 실행을 보류한다. 기존 서비스 종료나 Windows 설정 변경을 실행 절차에 넣지 않는다.
+
 - 정상 종료는 발행 종료 → ack/stop offset 확인 → 최대 90초 drain/terminal watermark → output 가시성/정답 → manifest 봉인 → 해당 run의 임시 topic·checkpoint만 회수한다. 비상 시 발행 중지, job ID로 cancel, 가능한 마지막 원본·offset·stderr·리소스/사유 기록, 해당 Compose project 이름과 label을 확인해 서비스 종료. 메모리/OOM·디스크 긴급이면 즉시 종료를 우선한다. 다른 컨테이너·볼륨과 공용 캐시, 기존 raw는 정리 대상 밖이다. 안전 정리·부하 조정·중단 판정은 M1에서 작은 입력으로 시험한다.
+
+## 원 요구사항과 승인할 차이
+
+AGENTS.md의 원본 보존·무결성·단계별 승인, E1~E4의 질문과 E4 네 군, M1/M6 gate는 그대로 적용한다. MILESTONES.md와 PROMPTS.md의 M0 예산은 설계에서 제안하도록 되어 있어 수치 개정은 필요하지 않다. 다만 **승인이 필요한 해석 차이**가 두 곳 있다.
+
+| 기존 근거 | 수정안에서 승인받을 증거 범위 | 원안 수준으로 보강할 때 |
+|---|---|---|
+| REQUIREMENTS R3/E1, M2의 P별 경계와 경계 주변 반복 | 각 P의 후보 안정점 3회, 대표 P0의 상위 부하 3회. 나머지 P의 상단은 짧은 탐색으로 표시하고 경계를 확정할 수 없으면 하한만 보고 | 나머지 3개 P의 상단 후보가 이미 있으면 장기 최대 9회 추가(예상 81분, timeout 90분). 후보 미발견 시 별도 탐색 필요 |
+| REQUIREMENTS E2, MILESTONES M3, PROMPTS M3의 조건별 최대 안정 capacity 비교 | 다섯 셀의 동일 actual 효율표는 필수. 최대치는 장기 경계가 있는 셀만, 나머지는 확인된 하한/상단의 근거 또는 N/A. 대표 고부하에서 CPU만/P만 변경한 결과를 함께 보고 | 빠진 안정 또는 불안정 후보 한 점당 독립 3회(27분, timeout 30분). 예컨대 3셀의 양쪽 경계를 추가하면 18회·162분 + 후보 탐색 시간 |
+
+이번 요청에 따라 위 두 제한을 제안하며 원문 파일은 보존한다. 수정 범위가 승인되어도 공통 부하 효율표·원인 식별·핵심 3회·정합성 등 필수 증거를 확보하지 못한 단계는 PARTIAL이다. 원래의 전 셀 최대치가 계속 필수라면 해당 gate는 추가 예산과 측정 전까지 PARTIAL로 둔다.
 
 ## 재현과 승인
 

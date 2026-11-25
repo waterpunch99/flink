@@ -1,6 +1,59 @@
 # 프로젝트 상태 · M0
 
-**M0 PARTIAL — 환경 조사·설계 완료, 사용자 예산/범위 승인 대기. M1 진입 보류.** 확인일 2026-11-25 KST. 최초 저장소는 지침 5개뿐이며 commit이 없었다. M0 결과 위치는 [설계](DESIGN.md)와 [환경 검증 증거](../evidence/m0/20261125T122053Z/)다. 아래 ID는 feasibility probe를 식별한다. 본 실험 run 수는 0이다.
+**M0 PARTIAL · 수정 예산과 증거 범위 승인 대기. M1 미진입.** 2026-11-25 KST. 활성 설계는 [DESIGN.md](DESIGN.md)다. 최초 M0 기록과 probe 원본은 이 문서 후반 및 [기존 evidence](../evidence/m0/20261125T122053Z/)에 보존했다. 본 실험 run 수는 0이다. 재검토 종료 시 산술·문서 내부 링크·원본 파일 대조와 `git diff --check`를 통과했다.
+
+## M0 재검토 결과
+
+| 항목 | 이전 미승인안 | 수정 승인안 |
+|---|---|---|
+| VM / 프로젝트 RAM | VM 7.73 GiB 관측 / 프로젝트 5 GiB | VM 9.71 GiB 관측 / 프로젝트 6.75 GiB |
+| TM / slots / P | TM 1개·2 GiB, 4 slots, P=1/2/4 | TM 1개·3 GiB, 8 slots, P=1/2/4/8 후보 |
+| TM CPU / Kafka partitions | 1·2코어, 입/출력 8/4 | pilot 1·2·4 중 2수준만 채택, 입/출력 8/8 |
+| 실행 수 / 직렬 예상 / hard budget | 최대 149회 / 18시간 16분 / 24시간 | 계획 76~82회 / 9시간 54분~10시간 48분 / 예비 3회 포함 최대 85회·14시간 |
+| 디스크 / 핵심 증거 | 20 GiB / 정상 300초·독립 3회 | 20 GiB / 같은 정상 구간·반복·정답·실패 보존 기준 |
+
+### 재조사와 변경 항목 검산
+
+조사 ID `m0-review-20261125T131303Z`, 저장소 기준 commit `af686d284cfd5925473bf074d2810c39ec48b3b2`. 자원 스냅샷은 22:13 KST부터 읽었다. 이번 변경 파일은 DESIGN.md와 STATUS.md 두 개다. 이전 로그 10개 파일(실행 입력 5개와 로그 5개)은 기준 commit과 대조했다.
+
+| 실제 명령/원천 | 종료·관측값 |
+|---|---|
+| Windows PowerShell로 현재 사용자 `.wslconfig`의 자원 필드 조회, `Get-CimInstance Win32_ComputerSystem` 및 `Win32_OperatingSystem` 조회 | exit 0. 파일 존재, [wsl2] memory=10GB, processors=12, swap=2GB. Windows 보고 물리 RAM 17,121,456,128 B(15.95 GiB), 가용 6,523,920 KiB(6.22 GiB) |
+| WSL `uname -srmo`, `lscpu`, `free -b`, `df -B1 -P . /mnt/c`, cgroup cpu.max/memory.max | 측정 명령 exit 0. Ryzen 5 5600X, 6코어/12스레드, affinity 0–11, 커널 6.18.58.1. MemTotal 10,429,927,424 B, MemAvailable 9,125,732,352 B. swap 2 GiB 중 0 사용. ext4 997,330,870,272 B, C 드라이브 172,420,120,576 B 여유. shell cgroup max/max. 부가 확인한 WSLInterop binfmt 경로는 없음(cat 1), Windows CIM 조회는 별도로 성공 |
+| `docker info`, `docker ps`, `docker stats --no-stream` | sandbox 소켓 최초 거부(exit 1), 승인된 조회 exit 0. Docker Desktop 29.4.0, cgroup v2, 12 vCPU, MemTotal 10,429,927,424 B. postgres:15 하나, 순간 CPU 0.02%·41.81 MiB. 측정 시점 기존 서비스의 장기 여유는 미검증 |
+| 고정 Flink 이미지의 `java -XX:+PrintFlagsFinal -version`, `BashJavaUtils GET_TM_RESOURCE_PARAMS` | exit 0. `--cpus 4 --memory 3g --memory-swap 3g`에서 cpu.max **400000 100000**, memory.max **3221225472**. APC=2, G1=true, ParallelGCThreads=2, ConcGCThreads=1. 계산 결과 slots=8, scheduler cpu.cores=8.0, task heap=1,610,612,736 B, Xmx=1,744,830,464 B, direct=402,653,184 B. 실제 P=8 job과 headroom은 NOT RUN |
+| `docker ps -aq --filter label=org.flink-parallelism.phase=m0-revision`, `docker ps --format '{{.Image}}'` | exit 0. probe 컨테이너 0개, 기존 postgres:15 실행 중 |
+
+Windows 설정과 실행값 모두 10GB 적용을 지지한다. 설정 편집·WSL 종료·Docker 재시작을 수행할 사유가 없다. 원본 Flink/Kafka 예제도 다시 실행하지 않았다. 상태 재현은 위 조회 명령으로 가능하다. TM 검산을 재현할 때는 아래 명령을 사용한다. 새 설정으로 Flink 프로세스를 배치하는 검증은 M1 범위다.
+
+```bash
+flink_image=flink@sha256:a1e5082748388267468d8febe52b22c50f13231d7796be98a6d040cd151dccfd
+docker run --rm --pull=never --label org.flink-parallelism.phase=m0-revision \
+  --hostname localhost --network none --read-only --tmpfs /tmp:size=16m \
+  --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 \
+  --cpus 4 --memory 3g --memory-swap 3g --entrypoint timeout "$flink_image" 25 bash -ec '
+  cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max
+  java -Xmx128m -XX:ActiveProcessorCount=2 -XX:+UseG1GC -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -XX:+PrintFlagsFinal -version
+  java -Xmx128m -cp "/opt/flink/bin/bash-java-utils.jar:/opt/flink/lib/*" \
+    org.apache.flink.runtime.util.bash.BashJavaUtils GET_TM_RESOURCE_PARAMS --configDir /opt/flink/conf \
+    -Dtaskmanager.numberOfTaskSlots=8 -Dtaskmanager.memory.process.size=2560m \
+    -Dtaskmanager.memory.network.min=256m -Dtaskmanager.memory.network.max=256m \
+    -Dtaskmanager.memory.managed.size=0b -Dtaskmanager.memory.task.off-heap.size=0b \
+    -Dtaskmanager.memory.jvm-overhead.min=256m -Dtaskmanager.memory.jvm-overhead.max=256m \
+    -Dtaskmanager.memory.jvm-metaspace.size=256m \
+    -Dtaskmanager.memory.framework.heap.size=128m -Dtaskmanager.memory.framework.off-heap.size=128m'
+```
+
+### 다음 gate의 범위
+
+- M1은 짧은 7회로 quota 1/2/4에서 C0와 C1, P=8 가능 여부, 실측 headroom과 workload 강도를 잠근다. TM 3072 MiB, JM 1280, Kafka 1536, producer/observer 768, 수집 256으로 합계 6912 MiB다. 각 CPU 예산은 TM 1/2/4, 나머지 0.5/1.25/1/0.25로 최대 합계 7코어 상당이다. Windows와 WSL 메모리 압박·교란 시 발행을 중단한다.
+- M2 8+15, M3 1+21, M4 1+15, M5 0+(6~12), M6 1+1회(짧은+장기). 예비 3회는 별도다. E3→E4 재사용 판정은 코드/JAR·물리 graph·리소스·source/sink P·부하/분포/seed·측정/계측/정답까지 대조한다. A/B 모두 새로 수행하는 경우까지 본예산에 넣었다.
+- 이전 요구사항의 R3/E1 상위 경계 반복과 E2의 조건별 최대치에는 증거 범위 축소 승인이 필요하다. 대표 상단만 확증하고 다른 상단은 탐색·하한으로, E2는 같은 부하 효율과 대표 고부하 검증을 중심으로 보고한다. 양쪽 경계가 확보되지 않은 셀의 최대치와 그 비율은 N/A로 기록한다. 추가 근거가 필요하면 후보 하나당 장기 3회·예상 27분을 요청한다. 네 원문 지침에는 손대지 않았다.
+- **승인 요청**은 수정 자원 배분, 76~82회 계획과 예비 3회·85회/14시간/20 GiB 상한, 위 R3/E1/E2 증거 범위 및 **다음 단계 M1만**이다. M2~M6는 각 선행 gate PASS와 별도 요청이 필요하다.
+
+## 최초 M0 기록 (21시대 측정)
+
+아래 환경값과 4-slot 예제는 당시 증거다. 수정안의 현재 자원값은 위 재조사 표를 사용한다.
 
 | 요구사항 | 이번 단계에서 완료한 범위 | 후속 gate |
 |---|---|---|
@@ -75,10 +128,4 @@ docker ps -aq --filter label=org.flink-parallelism.phase=m0
 
 **NOT RUN** — 본 job 빌드 및 Kafka 3.4.0 client/connector→3.9.1 broker end-to-end, TM만의 quota 변경과 targeted operator P 조합, checkpoint 실패 없는 장기 정상 구간, 실제 split offset/watermark·late·idle·terminal flush, 모든 key/window 정답·hot subtask, headroom·latency 시계·계측 비용, A/B/C/D 실제 edge와 state 가용성, E1~E4 본 실험. M0에서는 backend별 직접 live-state bytes를 입증하지 못해 checkpoint bytes를 proxy로 설계했다. M1은 기본 graph 및 필요한 계측을 검증하고 E4 전체 정합성은 M5에서 별도로 확인한다. 종료 확인에서 M0 label 컨테이너 목록은 비었고 기존 postgres:15만 실행 중이었다(exit 0). 실험용 이미지 두 개는 재사용 가능한 로컬 캐시에 보관했다.
 
-| 승인할 범위 | 제안 한도 |
-|---|---|
-| 실험 구조 | 1 TM·4 slots, 전체 P 후보 1/2/4, TM quota 1/2, 8 input partitions. E2 5조건, E3 2 P×4분포, E4 네 구조, 핵심 조건 seed 3개 |
-| 전체 실행 예산 | M1~M6 최대 149 run(짧은 49, 장기 100), 예상 18시간 16분, 여유 포함 24시간. 동시 5코어 상당·5 GiB RAM, 디스크 20 GiB, 유료 서비스 0원 |
-| 다음 요청의 범위 | **M1만** 승인 시 공통 구현과 최대 8회의 짧은 smoke/pilot. M1의 run 계획 시간은 32분(회당 4분), run hard timeout 합계 40분이며 준비·구현·테스트 시간은 별도다. M2 본 측정은 별도 요청 필요. 상한 초과 또는 비교 조건의 중대한 변경 전 재승인 |
-
-이 범위와 예산에 동의하면 “제안한 예산·범위로 M0 gate를 승인하고 M1만 진행하라”는 별도 요청으로 승인할 수 있다. 현재 M0 gate에서 남은 항목은 사용자 승인이다.
+현재 적용할 예산과 gate 승인 항목은 문서 앞의 **다음 gate의 범위**를 따른다.
