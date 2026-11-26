@@ -1,5 +1,40 @@
 # 프로젝트 상태
 
+## M2 · PASS · R1–R3 / E1
+
+2026-11-26 KST. M1의 12개 manifest와 원본 299개 파일의 SHA-256을 대조했다. 유효 요약 8개를 별도 임시 디렉터리에 재생성하여 판정, 실제 처리율, 추세, 정합성 및 지연이 일치함을 확인했다. E1에 사용한 작업 JAR의 SHA-256은 M1 최종 pilot과 같은 `e8e80a3203971fb38ed981072dcb3d986ce17e2811b874cd711d49dbbe4fe44a`다. 실행 환경은 Docker Desktop 29.4.0, cgroup v2, x86_64, 12 vCPU, WSL MemTotal 10,429,939,712 B다. [M1 근거](#m1--pass--r1r3)
+
+탐색 8회와 300초 독립 확증 15회를 끝냈다. 발행한 23회 모두 `VALID_STABLE`이며, 사후 oracle에서 전체 원본 28,950,000건과 run별 집계 결과가 일치했다. 장기 정상 구간 checkpoint는 각 10회 완료, 실패 0회였다. R1의 공통 workload와 runner, R2의 수집·봉인, R3의 고정 판정과 E1의 반복·산출물 계약을 검증했다. 입출력 여유로 정한 시험 상한까지 불안정점이 관측되지 않아 R3의 하한 보고를 적용했다. [M2 프로토콜](M2-PROTOCOL.md) · [탐색 계획](../runs/e1/exploration-plan.json) · [확증 계획](../runs/e1/confirmation-plan.json) · [결과 보고서](../runs/e1/derived/report.md)
+
+### 측정 결과
+
+TM 1개, 8 slots, cgroup `200000 100000`, 메모리 3 GiB, cpuset 0–11로 고정했다. 모든 비교에서 source·parse·keyed·sink Writer/Committer의 P만 함께 변경했다. 실제 graph와 배치, HASH/FORWARD edge, maxParallelism 128, checkpoint 설정과 빈 Kafka 토픽을 run별로 검산했다. 아래 actual은 가장 높은 3/3 안정점의 ACK/s 중앙값과 범위다. CPU와 Busy는 모든 P가 공유한 4,200 events/s의 3회 중앙값이다.
+
+| 전체 P | 안정 하한 및 actual 범위 (events/s) | 4,200에서 처리 완료 (events/s) | 4,200에서 TM 사용 코어 | 4,200에서 최대 subtask 평균 keyed Busy (ms/s) |
+|---|---:|---:|---:|---:|
+| 1 | ≥4,699.99 [4,699.98–4,700.07] | 4,200.42 | 0.969 | 864.4 |
+| 2 | ≥4,200.00 [4,199.96–4,200.04] | 4,200.29 | 1.010 | 442.6 |
+| 4 | ≥4,200.00 [4,199.97–4,200.03] | 4,199.93 | 1.110 | 245.9 |
+| 8 | ≥4,200.04 [4,199.96–4,200.07] | 4,199.65 | 1.321 | 144.7 |
+
+4,200의 P 간 seed별 actual 최대 차이는 약 0.0021%였다. 같은 부하에서 전체 P가 클수록 keyed의 가장 바쁜 subtask는 덜 바빴고 TM CPU 사용량은 증가했다. P=1만 4,700을 검증했으므로 최고 시험점의 차이로 P별 capacity 순위를 정할 수 없다. 불안정 상단, 포화 시계열, capacity speedup, 증분 개선율 및 병렬성 효율은 N/A다. 확장 둔화는 미관측이다. [Capacity 그래프](../runs/e1/derived/capacity.svg) · [Capacity 수치](../runs/e1/derived/capacity.csv) · [run별 결과와 원본 연결](../runs/e1/derived/run-index.csv)
+
+### E2 조건과 입출력 해석
+
+- P=1·4,700 장기 세 run `20261126t040427z-d56d9e`, `20261126t045817z-7e78e9`, `20261126t052121z-17be10`에서 rawApplied는 4,700.06–4,700.48 events/s, 읽기 backlog 기울기는 −0.054~−0.041 events/s, 닫힌 window 잔여 기울기는 0이었다. keyed Busy는 953.1–954.6 ms/s, TM 실사용은 1.057–1.060코어였다. source/parse와 keyed/Writer/Committer의 평균 BP는 모두 0 ms/s였다. [상단 후보 시계열 예시](../runs/confirmation/20261126t040427z-d56d9e/derived/e1-series.svg) · [세 반복의 지표](../runs/e1/derived/report.md#병목과-e2-조건)
+- M1의 broker-only 및 P=1/8 relay가 약 6,000 events/s를 안정 처리했다. E1의 Kafka와 client 평균 사용률 최대는 각각 0.378/1.25, 0.140/1.00코어였고 source·sink BP와 닫힌 window의 누적 증가가 관측되지 않았다. 그 범위에서 입출력 포화 증거가 없다. P=2/4의 독립 relay 상한 시험은 NOT RUN이다. [M1 대조군](#m1--pass--r1r3) · [E1 run 지표](../runs/e1/derived/run-index.csv)
+- E2 병목 **후보**는 `keyed-window`다. 단일 keyed subtask의 높은 Busy와 4,200에서 전체 P 증가에 따른 keyed Busy 감소를 근거로 **P0/P1=1/2**를 선정했다. C0/C1은 M1에서 실효 quota를 확인한 **2/4코어 상당**이다. TM 1개·8 slots·3 GiB와 JVM 설정을 유지하고, targeted 군에서는 나머지 operator P를 1로 고정한다. 전체 P=2 대조도 포함한다. [C0/C1 근거](DESIGN.md#m1에서-고정한-e1-시작-조건) · [E2 결정 원본](../runs/e1/derived/evidence.json)
+- E2 공통 목표는 3,700 events/s다. 기준 P의 가장 높은 안정점 실제 최솟값의 80%를 100 events/s 단위로 내렸다. 높은 부하의 비교 후보는 4,700 events/s다. 이 점에서 E1 기준군이 안정이므로 과부하에서 안정으로 전환됐다는 비교는 성립할 E1 근거가 없다. M3는 별도 요청에서 공통 부하 효율 비교로 진입 가능하다. M3 실행은 0회다.
+
+### 실행과 재현
+
+- 변경 파일은 `scripts/e1.py`, `scripts/e1_report.py`, `tests/test_e1.py`, `docs/M2-PROTOCOL.md`, `docs/STATUS.md`다. 기존 runner와 판정 코드를 재사용해 새 스택, 자원 검사, 정합성 및 봉인을 유지했다. 새 스크립트가 배정·실행 일지와 E1 비교표·그림을 생성한다.
+- `python3 scripts/e1.py exploration`은 첫 run 직후 시작 자원 기준에서 exit 1이었다. `20261126t030334z-fbe6ca`는 발행 0건으로 보존했다. 자원 시작 조건의 회복을 최대 120초 기다리게 하고 `python3 scripts/e1.py exploration --resume`으로 재개했으나 P=2 뒤 Windows RAM이 4 GiB에 도달하지 않아 exit 1이었다. 대기 상한만 360초로 늘린 두 번째 `--resume`은 exit 0으로 탐색 8점을 채웠다. [탐색 및 readiness 일지](../runs/e1/exploration.jsonl)
+- 4,200 탐색과 장기 확증 전에 4,700 배정 규칙을 보완했다. 두 인접 P가 4,200에서 안정이면 keyed Busy ≥800 ms/s와 keyed/Writer/Committer BP <100 ms/s를 충족한 최소 P에서 상한을 검증하도록 했다. 과부하 귀속은 기존의 source 또는 parse BP ≥100 ms/s도 요구한다. 안정성 기준, 자원, input 상한 및 반복 수는 유지했다. [P=1·4,200 탐색](../runs/exploration/20261126t035319z-e345e3/derived/summary.json) · [확증 선택 기록](../runs/e1/confirmation-plan.json)
+- `python3 scripts/e1.py confirmation --wait-for-exploration` exit 0. 네 P의 4,200과 P=1의 4,700을 seed 41/42/43으로 블록마다 섞은 순서대로 실행했다. 실행 시간 합계는 약 2시간 20분, 첫 기동부터 마지막 정리까지 2시간 52분이었다. 정상 구간 최저 가용 RAM은 WSL 5.77 GiB, Windows 3.50 GiB, 활성 Kafka 최대는 287.2 MiB였다. 모든 프로젝트 자원 정리 검사가 통과했다. [확증 일지](../runs/e1/confirmation.jsonl)
+- `python3 -m unittest discover -s tests -v` 11개 통과. `python3 -m py_compile scripts/*.py`, `git diff --check`, `python3 scripts/e1_report.py` exit 0. 원본 700개 파일을 24개 manifest의 해시와 대조하고, 23개 판정을 재생성했다. SVG 24개를 XML로 파싱하고 보고서 링크를 확인했다. Java 재빌드 및 별도 장애 복구는 NOT RUN이다. M1 최종 pilot과 동일 SHA-256의 JAR로 E1 전수를 검증했다.
+- 보존 원본에서 `python3 scripts/e1_report.py`로 재생성한다. 별도 배정을 받은 새 작업공간에서 `python3 scripts/e1.py exploration`, `python3 scripts/e1.py confirmation`, `python3 scripts/e1_report.py` 순으로 재현한다. `runs/exploration/<run_id>`와 `runs/confirmation/<run_id>`에서 raw·manifest·결과·시계열을 연결했다. [실험 보고서](../runs/e1/derived/report.md)
+
 ## M0 · PASS
 
 2026-11-25 KST. 이번 요청으로 수정 M0의 자원·시간·디스크 예산과 M1 범위에 대한 승인을 받았다. 요구사항·마일스톤 SHA-256을 기존 기록과 대조했고, 직렬 실행 때 Docker 29.4.0 / cgroup v2 / linux/amd64 / 12 vCPU / 10,429,927,424 B를 WSL 관측과 대조했다. 고정 Flink/Kafka 이미지 캐시를 확인했고 고정 Maven 이미지는 pull exit 0으로 확보했다. 첫 정상 기동 전 Windows 가용 물리 8.09 GiB, VHD backing drive C: 약 159.7 GiB 여유를 조회했다. 기존 PostgreSQL은 계속 실행했다. M0의 초기 승인 대기 기록은 아래에 보존했다.
