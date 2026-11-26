@@ -1,5 +1,44 @@
 # 프로젝트 상태
 
+## M3 · PASS · R1–R3 / E2
+
+2026-11-26 KST. `python3 scripts/e1_report.py` exit 0. E1 24개 시도의 원본 700개 파일과 발행된 23회 판정을 다시 대조하여 M2 PASS와 keyed-window 후보를 확인했다. E1과 같은 JAR·워크로드·계측 코드 및 고정 Docker 이미지를 사용했다. Docker Desktop 29.4.0/cgroup v2, x86_64, 12 vCPU, RAM 10,429,939,712 B를 재확인했다. [M2 증거](#m2--pass--r1r3--e1) · [M3 프로토콜](M3-PROTOCOL.md)
+
+`python3 scripts/e2.py campaign`의 승인 배정은 짧은 점검 1회, 장기 21회다. 봉인된 E2 시도 24회 중 검증을 통과한 유효 실행은 22회다. run 상태는 ABORTED 2회, VALID_STABLE 22회이며 전체 정합성이 확인된 신규 원본은 34,067,500건이다. 장기 정상 구간은 각 checkpoint 10회 완료·실패 0회였고 각 run의 프로젝트 리소스 정리도 확인했다. 신규 runner 실행 시간 합계는 164.0분이며 시작 조건 대기는 별도다. E1 원본 6회는 baseline의 4,700과 전체 P=2의 4,200 안정점으로 연결했다. 신규와 재사용 원본 802개 파일을 해시 검증했다. [배정](../runs/e2/plan.json) · [짧은 점검](../runs/e2/exploration.jsonl) · [확증 일지](../runs/e2/confirmation.jsonl) · [run과 원본](../runs/e2/derived/run-index.csv)
+
+### 실제 적용과 같은 입력률 비교
+
+Source·Parse·Keyed·Writer·Committer의 실제 graph, maxP=128, chaining 해제와 배치를 대조했다. TM 단일 인스턴스, 8 slots, 3 GiB, cpuset 0–11, JVM APC=2/G1을 공통으로 사용했다. 확인한 TM cgroup quota는 `200000 100000`, `400000 100000`다. 점유 슬롯은 최대 P에 따라 1 또는 2였다. keyed P만 높인 targeted/both의 keyed→Writer는 REBALANCE였다. [run별 구성·Busy/BP·checkpoint](../runs/e2/derived/evidence.json)
+
+| 조건 | TM quota / Source·Keyed·Sink P | 3,700 실제 ACK/s | 실제 TM CPU-s/백만 applied | 처리량/할당 코어 | keyed Busy (ms/s) | 안정 하한 (events/s) |
+|---|---|---:|---:|---:|---:|---:|
+| baseline | 2 / 1·1·1 | 3,700.02 | 235.20 | 1,850.09 | 765.73 | ≥4,699.99 |
+| targeted | 2 / 1·2·1 | 3,699.97 | 235.05 | 1,850.01 | 392.58 | ≥4,699.99 |
+| cpu | 4 / 1·1·1 | 3,699.99 | 235.21 | 925.20 | 766.40 | ≥4,699.99 |
+| both | 4 / 1·2·1 | 3,700.01 | 235.44 | 925.09 | 392.62 | ≥3,700.01 |
+| all | 2 / 2·2·2 | 3,700.02 | 243.67 | 1,850.16 | 389.47 | ≥4,200.00 |
+
+- 3,700 events/s에서 seed별 최대 actual 차이 0.0021%였다. 안정성 기준을 통과한 최소 검증 quota는 2코어 상당이며 조합은 baseline, targeted, all이다. [paired 비교](../runs/e2/derived/pairs.csv)
+- 4,700 events/s에서 seed별 최대 actual 차이 0.0016%였다. 안정성 기준을 통과한 최소 검증 quota는 2코어 상당이며 조합은 baseline, targeted이다. [paired 비교](../runs/e2/derived/pairs.csv)
+- 3,700 events/s, targeted → all. 최대 subtask 평균 keyed Busy는 392.6 → 389.5 ms/s였다. 실사용 CPU-s/백만 applied의 seed별 변화율 중앙값은 +3.00%였다. 범위는 +2.58~+5.02%였다. parse/keyed/Writer BP 중앙값은 0.0/0.0/0.0 → 0.0/0.0/0.0 ms/s였다. 수신 shuffle local B/applied는 332.49 → 332.59였다. [paired run ID와 수치](../runs/e2/derived/pairs.csv)
+- 4,700 events/s, baseline → targeted. 최대 subtask 평균 keyed Busy는 954.3 → 489.2 ms/s였다. 실사용 CPU-s/백만 applied의 seed별 변화율 중앙값은 +0.09%였다. 범위는 -0.30~+0.18%였다. parse/keyed/Writer BP 중앙값은 0.0/0.0/0.0 → 0.0/0.0/0.0 ms/s였다. 수신 shuffle local B/applied는 331.71 → 331.73였다. [paired run ID와 수치](../runs/e2/derived/pairs.csv)
+- 4,700 events/s, baseline → cpu. 최대 subtask 평균 keyed Busy는 954.3 → 952.0 ms/s였다. 실사용 CPU-s/백만 applied의 seed별 변화율 중앙값은 -0.20%였다. 범위는 -0.57~+0.57%였다. parse/keyed/Writer BP 중앙값은 0.0/0.0/0.0 → 0.0/0.0/0.0 ms/s였다. 수신 shuffle local B/applied는 331.71 → 331.72였다. [paired run ID와 수치](../runs/e2/derived/pairs.csv)
+- 공통 상한 4,700 events/s 내에서 장기 불안정 상단을 확보하지 못한 경우 최대 capacity와 CPU 증설 대비 최대 capacity 개선율은 N/A로 남겼다. 전체 P=2의 4,700과 both의 3,700 초과는 장기 미배정이다. 기준군의 높은 Busy와 targeted의 감소는 단일 keyed subtask의 여유 차이를 보여주며 포화 경계의 이동은 미확인이다. [capacity 및 세 반복 범위](../runs/e2/derived/capacity.csv) · [capacity 그래프](../runs/e2/derived/capacity.svg)
+- 신규 장기 정상 구간 최저 가용 RAM은 WSL 5.78 GiB, Windows 3.44 GiB였다. 실행 중 Kafka 최대는 287.40 MiB였다. [run별 자원과 정리](../runs/e2/derived/run-index.csv)
+
+### 실행과 재현
+
+- 첫 `python3 scripts/e2.py campaign`은 장기 2회 정리 뒤 Windows 가용 메모리 시작 기준 4 GiB가 360초 안에 회복되지 않아 exit 1이었다. 두 차례 `confirmation --resume`은 장기 9회와 10회 뒤 같은 시작 검사로 각각 exit 1이었다. 같은 배정과 보호 기준으로 미실행 점을 재개했다. 시작 검사 대기 만료와 발행 전 자원 미달을 재시도했고 마지막 `python3 scripts/e2.py confirmation --resume`은 exit 0이었다. [시작 조건과 실행 일지](../runs/e2/confirmation.jsonl) · [최종 재개 로그](../runs/e2/resume-SAXPUV.log)
+- 두 시작 검사 사이 자원 기준 미달로 발행 0건에 그친 시도 2회의 원본과 제외 사유를 보존했다. 같은 조건의 발행된 반복은 독립적으로 집계했다. 분석기는 발행 전 중단을 반복 수와 분리하도록 수정하고 회귀 테스트를 추가했다. [20261126t104224z-da7100](../runs/confirmation/20261126t104224z-da7100/manifest.json) · [20261126t110539z-494a4b](../runs/confirmation/20261126t110539z-494a4b/manifest.json)
+- 변경 파일은 `scripts/e2.py`, `scripts/e2_controls.py`, `scripts/e2_report.py`, `tests/test_e2.py`, `docs/M3-PROTOCOL.md`, `docs/METRICS.md`, `docs/STATUS.md`다. 기존 runner·판정·JAR을 사용하여 E1 원본 재사용 조건과 정답 기준을 유지했다.
+- `python3 scripts/e2_report.py`, `python3 -m unittest discover -s tests -v`, Python compileall, `git diff --check` exit 0. 단위 테스트 16개가 통과했고 SVG 33개의 XML 및 결과 보고서 상대 링크를 확인했다. Java 재빌드 및 별도 복구 실험은 NOT RUN이다.
+- 기존 원본에서 `python3 scripts/e2_report.py`로 재생성한다. 같은 배정을 받은 새 작업공간에서는 E1 확인 원본과 고정 JAR을 갖춘 뒤 `python3 scripts/e2.py campaign`, `python3 scripts/e2_report.py` 순으로 실행한다. [실험 보고서](../runs/e2/derived/report.md) · [CPU 효율](../runs/e2/derived/efficiency.svg) · [Busy/BP](../runs/e2/derived/operators.svg) · [지연](../runs/e2/derived/latency.svg)
+- 2026-11-26 KST 세션 재개 감사에서 봉인 배정과 실제 발행 순서, E1 원본 700개와 E2에 연결된 원본 802개의 SHA-256, 유효 run 28개의 구성·정합성·정리 상태, seed별 비교 39쌍, capacity 표, SVG 33개와 보고서 링크를 재검증했다. 실행 잠금은 모두 해제 상태였고 남아 있는 벤치마크 프로세스·컨테이너·볼륨·네트워크는 0개였다. 단위 테스트 16개와 `git diff --check`가 다시 통과했다. 승인된 M3 발행 배정은 소진됐으며 추가 발행은 0회다. [확증 일지](../runs/e2/confirmation.jsonl) · [감사 근거](../runs/e2/derived/evidence.json)
+
+### E3 인계
+
+E3의 기준 자원은 TM 1개, quota 2코어 상당과 8 slots, 3 GiB다. E2에서 이 quota로 공통 3,700을 처리했고 baseline/targeted는 4,700도 검증했다. keyed 기준 P=2, 확장 P=4를 선택한다. P=2로 시작해 keyed subtask 간 편차를 관측할 수 있고, E1 전체 P=2·4는 같은 quota에서 각각 4,200을 3/3 안정 처리했다. Source/Parse P=4와 sink P=1을 고정하면 두 keyed P에서 keyed→Writer는 REBALANCE가 예상되고 최대 operator P는 4로 같아 점유 slot 조건도 맞출 수 있다. 이 조합의 실제 topology와 uniform 안정성 검사는 E3 gate의 근거가 된다. E3 실행은 0회다. [E1 안정 하한](../runs/e1/derived/capacity.csv) · [E2 결과](../runs/e2/derived/report.md)
+
 ## M2 · PASS · R1–R3 / E1
 
 2026-11-26 KST. M1의 12개 manifest와 원본 299개 파일의 SHA-256을 대조했다. 유효 요약 8개를 별도 임시 디렉터리에 재생성하여 판정, 실제 처리율, 추세, 정합성 및 지연이 일치함을 확인했다. E1에 사용한 작업 JAR의 SHA-256은 M1 최종 pilot과 같은 `e8e80a3203971fb38ed981072dcb3d986ce17e2811b874cd711d49dbbe4fe44a`다. 실행 환경은 Docker Desktop 29.4.0, cgroup v2, x86_64, 12 vCPU, WSL MemTotal 10,429,939,712 B다. [M1 근거](#m1--pass--r1r3)

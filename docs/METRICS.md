@@ -1,4 +1,4 @@
-# M1 지표 사전
+# 지표 사전
 
 Flink 1.20.5, Kafka connector 3.4.0-1.20 / Kafka client 3.4.0, Kafka broker 3.9.1 기준이다. 버전과 이미지 digest는 [설계](DESIGN.md)에 있다. 정상 구간은 manifest의 `warm_until ≤ wall_ms < measure_until`로 정의한다. 발행 뒤 tail과 drain은 정상 구간 집계에서 제외한다.
 
@@ -34,6 +34,14 @@ Flink 1.20.5, Kafka connector 3.4.0-1.20 / Kafka client 3.4.0, Kafka broker 3.9.
 Flink dump의 실제 시각을 같은 TM의 `metricSnapshotMs` gauge로 읽는다. 요청 대비 −950~+2,400 ms인 dump를 채택하며, 경계 counter는 2.5초 이내 표본과 앞뒤 시각을 사용한다. 읽기 backlog 및 ACK−rawApplied에는 같은 dump 시각으로 Kafka Admin의 전후 표본을 보간한다. 원본 partition offset과 채취 시각은 그대로 남긴다. 커밋은 계단형이므로 보간하지 않는다. 필수 표본 95%와 연속 결측 15초 제한을 적용한다. 파생물의 공란/JSON null은 N/A다. 실제 값 0은 별도로 남는다.
 
 공식 문서는 2026-11-25에 확인했다. [Flink 1.20 Metrics](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/metrics/) · [Flink 1.20 REST](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/rest_api/) · [KafkaSourceReaderMetrics v3.4.0](https://github.com/apache/flink-connector-kafka/blob/v3.4.0/flink-connector-kafka/src/main/java/org/apache/flink/connector/kafka/source/metrics/KafkaSourceReaderMetrics.java) · [Flink 1.20 checkpoint monitoring](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/monitoring/checkpoint_monitoring/)
+
+## E2 비교 지표
+
+- 할당 TM 코어 상당량은 cgroup `cpu.max`의 quota ÷ period다. 정상 구간의 실제 CPU-seconds는 같은 cgroup의 `usage_usec` 경계 차분 ÷ 10⁶이다. E2 집계는 컨테이너별 `wall_ms`를 사용해 정상 구간의 양쪽 경계를 보간한다. 가장 가까운 값의 경계 거리 2.5초와 전후 표본 간격 15초를 공통 분석 기준대로 적용한다.
+- TM 평균 실사용 코어는 실제 CPU-seconds ÷ 정상 구간 초다. 고정 부하 처리량/할당 코어와 처리량/CPU-second는 정상 구간 `rawApplied/s`를 각각 quota와 평균 실사용 코어로 나눈다. CPU-seconds/백만 applied는 각 비율의 역수에 10⁶을 곱한다. 할당과 실사용 모두 TM 전체 범위다. WSL 사용 코어와 JM, Kafka, client cgroup은 보조 계열이다.
+- TM throttle은 정상 구간 `cpu.stat.nr_throttled`와 `throttled_usec`의 차분으로 기록한다. 후자는 throttle 누적 시간이며 CPU 사용 시간과 별개다. GC는 TM REST `Status.JVM.GarbageCollector.All.Count` 및 `All.Time`의 같은 구간 차분이다. 수집·REST 갱신 시각 때문에 보간된 카운터의 차분은 소수일 수 있다. cgroup memory와 JVM heap의 피크는 정상 구간 관측 표본의 최댓값이다.
+- Busy/BP 비교표는 subtask별 정상 구간 평균을 낸 뒤 vertex에서 가장 높은 subtask 값을 취한다. 지연 요약은 run별 p50/p95/p99의 셀 중앙값과 범위다. inter-task shuffle은 parse·keyed·Writer·Committer의 수신 계수 차분으로 합산하며 각 edge는 수신측에서 한 번 센다. Kafka I/O, checkpoint I/O와는 관측 경계가 다르다.
+- Capacity 표의 안정 하한/할당 코어는 3/3 안정인 최고 시험점 actual 중앙값 ÷ quota다. 상위 불안정점까지 장기 반복으로 확인된 경우에 capacity/할당 코어와 비교 간 증가율을 계산한다. N/A는 CSV의 빈 칸, JSON의 `null`로 남긴다. [E2 프로토콜](M3-PROTOCOL.md) · [Linux 6.18 cgroup v2](https://www.kernel.org/doc/html/v6.18/admin-guide/cgroup-v2.html)
 
 ## M1에서 검산한 범위
 
