@@ -6,6 +6,7 @@ public final class Workload {
     public static final int PARTITIONS = 8;
     public static final long WINDOW = 5_000;
     public static final int HEADER = 41;
+    static final int KEY_OFFSET = Byte.BYTES + Long.BYTES;
     public static final int RESULT_BYTES = 44;
 
     public static final class Event {

@@ -47,3 +47,14 @@ Flink dump의 실제 시각을 같은 TM의 `metricSnapshotMs` gauge로 읽는�
 
 - P=4·quota 2의 정상 구간 19개 표본에서 read backlog는 약 14~52건, committed lag는 3,629~109,040건이었다. Source의 partition 진척과 independently sampled Kafka group commit이 서로 다른 계열임을 확인했다. 종료 시 partition별 input LEO=ACK=planned stop이었고 최종 source emitted는 525,000건이었다. [원본 및 분석](../runs/pilot/20261125t141331z-2cf898/)
 - 같은 run의 parse→keyed HASH edge 수신 계수는 정상 구간 약 69.65 MB local, 0 B remote, 378,059 records였다. activeKeyWindows 정규 표본은 1,024~1,236개였으며, 정상 구간 완료 checkpoint 3회의 `state_size`와 `checkpointed_size`는 각각 73,492 B였다. per-vertex checkpoint 상세 REST 응답도 보존했다. [원본 및 분석](../runs/pilot/20261125t141331z-2cf898/)
+
+## E3 key와 Kafka/Flink 부하 대조
+
+| 지표 | 원본과 산식 |
+|---|---|
+| 실제 key 및 Kafka partition별 분포 | `raw/key-acks.csv`의 각 나눗셈 셀은 Kafka 성공 callback의 `RecordMetadata.partition()`과 전송 payload의 key에 대응한다. `all_acks`는 전체, `measure_acks`는 정상 구간이다. partition별 합계와 종료 LEO·ACK·예정 stop을 대조한다. `keys.csv`와 `partitions.csv`에 정상 ACK 비율·입력률을 제공한다 |
+| 실제 keyed 처리 위치 | `raw/key-inputs-{subtask}.csv`는 keyed 함수에 들어온 모든 이벤트를 현재 runtime subtask와 key별로 계수한다. Flink 1.20.5의 `assignToKeyGroup`과 `computeOperatorIndexForKeyGroup`로 계산한 결과를 실제 처리 위치와 검증한다. 전체 입력 계수는 ACK, 독립 참조, 출력의 key별 합계와 일치해야 한다 |
+| Source 소유권과 편차 | 정상 구간 KafkaSourceReader의 `currentOffset`이 등록된 metric endpoint에서 각 파티션의 실제 source subtask를 확인한다. partition 읽기 속도는 해당 offset의 경계 차분이다. Source 출력, Parse와 Keyed 입력률은 실제 vertex 카운터의 경계 차분이다 |
+| 집중 및 P 효과 | subtask별 정상 구간 평균 Busy·BP에는 Flink dump 시각을 확인한 표본을 사용한다. 각 run에서 subtask 또는 partition 평균 대비 모집단 표준편차(CV)와 최댓값/평균을 계산한다. `pairs.csv`는 동일 seed의 실제 ACK 차이와 P=4 − P=2 등 비교 방향을 기록한다. 음수 또는 0인 측정값은 그대로 보존하고 결측은 N/A로 둔다 |
+
+E3는 `--key-audit`를 모든 조건에 적용한다. ACK 및 keyed 입력 계측은 메모리 카운터를 사용하고 histogram은 발행 및 작업이 끝날 때 기록한다. 배정, 분석 경계와 capacity 귀속 기준은 [M4 프로토콜](M4-PROTOCOL.md)에 있다.

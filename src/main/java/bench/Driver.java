@@ -60,6 +60,8 @@ public final class Driver {
     private final List<TopicPartition> output;
     private final AtomicLongArray acks = new AtomicLongArray(PARTITIONS);
     private final AtomicLongArray ackPhases = new AtomicLongArray(4);
+    private final long[][] keyAcks;
+    private final long[][] measuredKeyAcks;
     private final AtomicLong attempted = new AtomicLong();
     private final AtomicLong failures = new AtomicLong();
     private final AtomicLong observed = new AtomicLong();
@@ -86,6 +88,9 @@ public final class Driver {
         keys = Integer.parseInt(args[8]);
         hot = Integer.parseInt(args[9]);
         size = Integer.parseInt(args[10]);
+        boolean auditKeys = args.length > 11 && Boolean.parseBoolean(args[11]);
+        keyAcks = auditKeys ? new long[PARTITIONS][keys] : null;
+        measuredKeyAcks = auditKeys ? new long[PARTITIONS][keys] : null;
         count = (long) rate * (warm + measure + tail);
         input = partitions(run + "-in");
         output = partitions(run + "-out");
@@ -184,6 +189,17 @@ public final class Driver {
             if (Arrays.stream(outputEnd).sum() != observed.get()) {
                 throw new IllegalStateException("Output LEO differs from the observer row count");
             }
+            if (keyAcks != null) {
+                try (var histogram = file("key-acks.csv")) {
+                    histogram.write("partition,key,all_acks,measure_acks\n");
+                    for (int partition = 0; partition < PARTITIONS; partition++) {
+                        for (int key = 0; key < keys; key++) {
+                            histogram.write(partition + "," + key + "," + keyAcks[partition][key]
+                                    + "," + measuredKeyAcks[partition][key] + "\n");
+                        }
+                    }
+                }
+            }
             Files.writeString(RAW.resolve("terminal-offsets.csv"), "partition,input_leo,input_ack,planned_stop,output_leo\n"
                     + IntStream.range(0, PARTITIONS).mapToObj(i -> i + "," + end[i] + "," + acks.get(i) + ","
                     + Workload.stop(count, i) + "," + outputEnd[i] + "\n").collect(Collectors.joining()),
@@ -225,6 +241,7 @@ public final class Driver {
             long generated = System.currentTimeMillis();
             byte[] payload = Workload.encode(id, seed, epoch, rate, keys, hot, size, generated,
                     System.currentTimeMillis());
+            int key = keyAcks == null ? -1 : ByteBuffer.wrap(payload).getInt(Workload.KEY_OFFSET);
             attempted.incrementAndGet();
             try {
                 producer.send(new ProducerRecord<>(input.get(0).topic(), partition, null, payload), (metadata, failure) -> {
@@ -233,6 +250,12 @@ public final class Driver {
                         long elapsed = Math.max(0, System.nanoTime() - origin);
                         int phase = elapsed < warm * NS ? 0 : elapsed < (warm + measure) * NS ? 1
                                 : elapsed < (warm + measure + tail) * NS ? 2 : 3;
+                        if (key >= 0) {
+                            keyAcks[metadata.partition()][key]++;
+                            if (phase == 1) {
+                                measuredKeyAcks[metadata.partition()][key]++;
+                            }
+                        }
                         ackPhases.incrementAndGet(phase);
                     } else {
                         failures.incrementAndGet();

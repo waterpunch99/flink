@@ -1,5 +1,40 @@
 # 프로젝트 상태
 
+## M4 · PASS · R1–R3 / E3
+
+2026-11-26 22:26–2026-11-27 01:41 KST. `python3 scripts/e2_report.py` exit 0으로 M3 PASS와 연결된 원본 802개의 SHA-256을 확인했다. 인계 근거인 E1 전체 P=2/4의 4,200 events/s는 각 seed 41/42/43에서 안정 판정받았다. 해당 6회 원본 180개의 SHA-256, 실효 quota·graph·배치와 정합성을 별도로 대조했다. E3는 입출력 여유로 검증된 상한인 4,700 events/s에서 인계 자원과 graph를 직접 시험했다. [E2 재감사](../runs/e2/derived/report.md) · [E1 기준 run](../runs/e1/derived/capacity.csv) · [M4 사전 프로토콜](M4-PROTOCOL.md)
+
+50%·P=4 탐색 1회와 5개 조건×3 seed의 장기 15회를 완료했다. 총 16회 유효였으며, 장기 14회는 VALID_STABLE, 1회는 VALID_UNSTABLE이다. 발행 전 ABORTED 1회를 포함한 원본 541개를 해시 검증했고, 전체 28,787,500건의 ACK·keyed 입력과 독립 참조기의 전체 key/window 출력이 일치했다. 공통 정상 구간은 300초다. 장기 actual은 4,699.957–4,700.037 events/s, 30개 seed 쌍의 최대 상대 차이는 0.00163%였다. 같은 분포에서 P만 바꾼 모든 쌍의 전체 key×partition ACK 계수가 일치했다. [봉인 배정](../runs/e3/plan.json) · [run별 원본·판정](../runs/e3/derived/run-index.csv) · [seed별 비교](../runs/e3/derived/pairs.csv)
+
+### 고정 자원과 실제 집중
+
+Flink 1.20.5, Kafka connector 3.4.0-1.20, broker 3.9.1, JDK 17, Docker Desktop 29.4.0/cgroup v2로 실행했다. TM 1개, `cpu.max=200000 100000`, 3 GiB, cpuset 0–11, 고정 JVM/GC, 8 slots 중 4점유, maxParallelism=128과 chaining 해제를 확인했다. Source/Parse P=4, Writer/Committer P=1이었다. keyed P=2/4에서 edge는 각각 FORWARD → HASH → REBALANCE → FORWARD로 같았다. 정상 구간 TM 실사용은 1.151–1.211코어였다. [자원·graph·배치 검증](../runs/e3/derived/evidence.json)
+
+Kafka 파티션별 실제 ACK는 장기 전체에서 587.493–587.507 events/s, 최대 CV는 0.00000284였다. 파티션은 key와 독립인 event ID modulo 8로 나눴다. Source 네 subtask가 각각 파티션 두 개를 읽었고, Source 출력률 최대 CV는 0.0000183이었다. Flink key-group 94에는 key 0·194·411·446이 함께 매핑됐다. key 0의 실제 처리 위치는 P=2의 subtask 1, P=4의 subtask 2였다. key 0 보유 subtask에는 각각 다른 키 500개와 240개가 배정됐다. 모든 실행에서 소유권은 run 동안 유지됐으며 재시작은 0회였다. [실제 key histogram](../runs/e3/derived/keys.svg) · [key별 매핑](../runs/e3/derived/keys.csv) · [partition·소유권](../runs/e3/derived/partitions.csv) · [Source 차트](../runs/e3/derived/source-subtasks.svg)
+
+| 분포 · keyed P | 안정/유효 | key 0 ACK | key 0 보유 subtask 입력 | keyed 입력 CV | 최대 평균 keyed Busy (ms/s) | 처리 p99 (ms) | read backlog (건) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 균등 · 2 | 2/3 | 0.101% | 48.96% | 0.021 | 489.05 | 193 | 19.08 |
+| 균등 · 4 | 3/3 | 0.101% | 23.54% | 0.052 | 271.85 | 193 | 17.81 |
+| 50% · 2 | 3/3 | 49.98% | 74.48% | 0.490 | 709.25 | 216 | 16.39 |
+| 80% · 2 | 3/3 | 79.98% | 89.83% | 0.797 | 848.60 | 203 | 18.93 |
+| 80% · 4 | 3/3 | 79.98% | 84.69% | 1.379 | 806.15 | 192 | 17.97 |
+
+표는 장기 유효 3회에서 각 run의 정상 구간 지표를 먼저 계산한 뒤 구한 셀 중앙값이다. P=2→4에서 최대 평균 Busy의 seed별 감소폭 중앙값은 균등 219.32 ms/s, 80% 41.92 ms/s였다. 80%에서는 key 0이 한 subtask에 유지됐고 그 subtask에 함께 배정된 다른 키의 양이 줄었다. 장기 전체 적용률 범위는 4,699.695–4,700.626 events/s다. Source·Parse·Keyed·Writer의 subtask별 평균 BP 최댓값은 모든 run에서 0 ms/s였고, read backlog 기울기는 −0.036~+0.004 events/s였다. 80% 두 P 모두 세 번 안정 처리했다. 이 부하에서 작업 집중은 확인됐고 반복된 keyed capacity 제한은 관측되지 않았다. 최대 지속 capacity는 N/A다. [subtask별 입력·Busy·BP](../runs/e3/derived/keyed-subtasks.svg) · [불균형](../runs/e3/derived/imbalance.svg) · [P 증가 효과](../runs/e3/derived/parallelism.svg) · [처리량](../runs/e3/derived/throughput.svg) · [처리·가시성 p50/p95/p99](../runs/e3/derived/latency.svg) · [backlog·committed lag](../runs/e3/derived/backlog.svg)
+
+균등·P=2·seed 43 `20261126t163350z-5eb5e4`에서 발행 약 6.4초 전, Source 초기 배치 중 첫 checkpoint 트리거가 실패했다. 이후 정상 구간 checkpoint 10회 완료, 전체 결과 정합성 통과, read backlog 기울기 −0.021 events/s였다. 공통 판정은 run 전체 checkpoint 실패 0회를 요구해 VALID_UNSTABLE을 유지했다. 유효 자료로 같이 공개했고 교체 실행은 0회다. [해당 원본](../runs/confirmation/20261126t163350z-5eb5e4/manifest.json) · [Flink 로그](../runs/confirmation/20261126t163350z-5eb5e4/raw/compose.log)
+
+### 실행과 재현
+
+- 기존 결정적 생성기·정답기를 재사용했다. `--key-audit`는 실제 Kafka 성공 ACK와 keyed 함수의 입력을 작은 메모리 histogram으로 계수하고 종료에 기록한다. 변경 파일은 `src/main/java/bench/{Driver,Job,Workload}.java`, `scripts/{run,e2_controls,e3,e3_controls,e3_report}.py`, `tests/test_e3.py`, `docs/{M4-PROTOCOL,METRICS,STATUS}.md`다. [지표와 관측 경계](METRICS.md#e3-key와-kafkaflink-부하-대조)
+- 최초 `scripts/build.sh` 직접 호출은 실행 비트가 없어 exit 126이었다. `bash scripts/build.sh`는 exit 0과 `WorkloadProbe PASS`였다. `python3 -m unittest discover -s tests -v` 20개 통과, `git diff --check` exit 0이다. 탐색 `20261126t132631z-f0ddec`는 exit 0, 587,500건 정합성과 실제 4,700.078 ACK/s 및 50.018% 집중률을 확인했다. 50%·P=4의 300초 장기 반복은 승인 배정에서 NOT RUN이다. [탐색 원본](../runs/exploration/20261126t132631z-f0ddec/manifest.json)
+- `python3 scripts/e3.py campaign`은 시작 조건 대기 만료 6회와 균등·P=2 발행 전 중단 `20261126t140915z-3b54e5` 1회에서 exit 1이었다. 과거 E1·E2 원본 파일에 `POSIX_FADV_DONTNEED`를 적용해 프로젝트의 읽기 캐시 반환을 요청했고 Linux `Cached`가 약 317 MiB 감소했다. 시작 기준이 회복된 뒤 동일 배정에서 재개했다. 마지막 재개는 `/tmp/flink-e3-resume.JA7pzD.py`로 발행 전 자원 실패만 다시 실행했고 exit 0이었다. runner 합계 118.5분, 자원 대기를 포함한 첫 기동부터 마지막 정리까지 195.0분이었다. 정상 구간 최저 Windows/WSL 가용 RAM은 2.90/5.73 GiB였고 Kafka 최대는 287.51 MiB였다. [시작 조건과 확증 일지](../runs/e3/confirmation.jsonl) · [자동 재개 일지](../runs/e3/supervisor.jsonl)
+- `python3 scripts/e3_report.py --regenerate` exit 0으로 원본에서 판정과 요약을 다시 생성한다. 공통 run 도표 16개, E3 비교 도표 9개와 보고서 링크를 검증했다. Docker 조회에서 남은 프로젝트 컨테이너·볼륨·네트워크 0개, 체크포인트 임시 파일 0개와 실행 잠금 해제를 확인했다. 같은 배정 재개는 봉인된 JAR과 소스 해시가 맞는 환경에서 `python3 scripts/e3.py campaign`으로 수행한다. [E3 보고서](../runs/e3/derived/report.md)
+
+### E4 인계
+
+80% 단일 key 0, 실제 입력 약 4,700 events/s, seeds 41/42/43, 1,024 keys, 128 B, 원본당 65,536 rounds, 5초 window, Kafka 8+8 partitions와 event ID modulo 8을 유지한다. TM 1개·2코어 상당·3 GiB, 8 slots, Source/Parse P=4, Writer/Committer P=1, 기준 keyed P=2와 확장 P=4를 인계한다. P=2의 실제 ACK/s 중앙값과 범위는 4,700.003 [4,699.957–4,700.037], P=4는 4,699.990 [4,699.960–4,700.000]이다. 승인된 입력·집중 상단에서 80% 군의 포화가 관측되지 않아 E4는 동일 부하의 성능과 비용을 비교하는 탐색으로 제한한다. M5는 M4 PASS 이후 별도 요청에 진입 가능하며 현재 미실행이다. [E4 근거 run ID와 실제 입력률](../runs/e3/derived/evidence.json)
+
 ## M3 · PASS · R1–R3 / E2
 
 2026-11-26 KST. `python3 scripts/e1_report.py` exit 0. E1 24개 시도의 원본 700개 파일과 발행된 23회 판정을 다시 대조하여 M2 PASS와 keyed-window 후보를 확인했다. E1과 같은 JAR·워크로드·계측 코드 및 고정 Docker 이미지를 사용했다. Docker Desktop 29.4.0/cgroup v2, x86_64, 12 vCPU, RAM 10,429,939,712 B를 재확인했다. [M2 증거](#m2--pass--r1r3--e1) · [M3 프로토콜](M3-PROTOCOL.md)

@@ -42,7 +42,7 @@ def expected_graph(run):
     return vertices, edges
 
 
-def audit(campaign, run, allocation):
+def audit(campaign, run, allocation, *, experiment="E2", scenario=None, workload=WORKLOAD):
     directory = manifest_dir(run)
     raw = directory / "raw"
     manifest_path = directory / "manifest.json"
@@ -59,10 +59,10 @@ def audit(campaign, run, allocation):
     config = manifest["config"]
     timeout, warm, measure, tail = PHASES[run["phase"]]
     reference = run.get("source") == "E1"
-    expected = dict(WORKLOAD, experiment="E1" if reference else "E2", warm=warm, measure=measure, tail=tail,
+    expected = dict(workload, experiment="E1" if reference else experiment, warm=warm, measure=measure, tail=tail,
                     **{key: run[key] for key in ("phase", "cpu", "source_p", "keyed_p", "sink_p", "rate", "seed")})
     if not reference:
-        expected["scenario"] = label(run)
+        expected["scenario"] = scenario or label(run)
     errors.extend(f"config {key}" for key, value in expected.items() if config.get(key) != value)
     if (manifest["run_id"], manifest["benchmark_state"], manifest["reasons"]) != (
             run["run_id"], run["status"], run["reasons"]):

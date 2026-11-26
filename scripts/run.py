@@ -222,6 +222,8 @@ class Run:
             return
         submit_args = [self.id, args.mode, self.manifest["count"], args.source_p,
                        args.keyed_p, args.sink_p, args.rounds, args.latency_sample]
+        if args.key_audit:
+            submit_args.append(args.keys)
         result = self.in_service("jm", "/opt/flink/bin/flink", "run", "-d", "-c", "bench.Job",
                                  "/app/benchmark.jar", *map(str, submit_args), timeout=35)
         self.save_text("submission.log", result)
@@ -258,6 +260,8 @@ class Run:
         args = self.args
         client_args = [self.id, args.mode, args.rate, args.warm, args.measure, args.tail,
                        args.seed, args.keys, args.hot, args.payload]
+        if args.key_audit:
+            client_args.append("true")
         with (self.raw / "client.log").open("x") as out:
             self.client = subprocess.Popen(self.exec_args("client", *JAVA, "bench.Driver", "run",
                                            *map(str, client_args)), cwd=ROOT, env=self.environment,
@@ -507,6 +511,7 @@ def arguments():
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--experiment", default="M1")
     parser.add_argument("--mode", choices=["aggregate", "relay", "producer"], default="aggregate")
+    parser.add_argument("--key-audit", action="store_true", help="Record producer ACK and keyed input histograms")
     parser.add_argument("--cpu", type=int, choices=[1, 2, 4], default=2)
     for field in ("source-p", "keyed-p", "sink-p"):
         parser.add_argument("--" + field, type=int, choices=range(1, 9), default=4)
@@ -515,6 +520,8 @@ def arguments():
         parser.add_argument("--" + field.replace("_", "-"), type=int, default=default)
     args = parser.parse_args()
     sample = args.latency_sample
+    if args.key_audit and args.mode != "aggregate":
+        parser.error("Key auditing requires aggregate mode")
     if (not 1 <= args.rate <= 100_000 or args.warm < 5 or args.measure < 10 or args.tail < 3
             or not 2 <= args.keys <= 16384
             or not 0 <= args.hot <= 1_000_000 or not 41 <= args.payload <= 4096

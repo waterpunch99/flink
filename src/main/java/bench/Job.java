@@ -21,6 +21,7 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.metrics.Counter;
+import org.apache.flink.runtime.state.KeyGroupRangeAssignment;
 import org.apache.flink.runtime.state.hashmap.HashMapStateBackend;
 import org.apache.flink.streaming.api.CheckpointingMode;
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -43,6 +44,7 @@ public final class Job {
         int sinkP = Integer.parseInt(args[5]);
         int rounds = Integer.parseInt(args[6]);
         long sampleMask = Long.parseLong(args[7]) - 1;
+        int auditKeys = args.length > 8 ? Integer.parseInt(args[8]) : 0;
 
         String input = run + "-in";
         String output = run + "-out";
@@ -79,7 +81,7 @@ public final class Job {
                 .map(Workload::decode).name("parse").uid("parse").setParallelism(sourceP);
         DataStream<byte[]> results = relay
                 ? parsed.map(new Relay(sampleMask)).name("relay").uid("relay").setParallelism(keyedP)
-                : parsed.keyBy(event -> event.key).process(new Aggregate(rounds, sampleMask))
+                : parsed.keyBy(event -> event.key).process(new Aggregate(rounds, sampleMask, auditKeys))
                         .name("keyed-window").uid("aggregate").setParallelism(keyedP);
 
         var sink = KafkaSink.<byte[]>builder().setBootstrapServers("kafka:9092")
@@ -113,15 +115,18 @@ public final class Job {
     private static final class Aggregate extends KeyedProcessFunction<Integer, Workload.Event, byte[]> {
         private final int rounds;
         private final long sampleMask;
+        private final int auditKeys;
         private transient MapState<Long, Totals> windows;
         private transient Counter applied;
         private transient Counter late;
         private transient long active;
         private transient Latency latency;
+        private transient long[] keyInputs;
 
-        Aggregate(int rounds, long sampleMask) {
+        Aggregate(int rounds, long sampleMask, int auditKeys) {
             this.rounds = rounds;
             this.sampleMask = sampleMask;
+            this.auditKeys = auditKeys;
         }
 
         @Override
@@ -133,10 +138,14 @@ public final class Job {
             metrics.gauge("activeKeyWindows", () -> active);
             metrics.gauge("metricSnapshotMs", System::currentTimeMillis);
             latency = new Latency(getRuntimeContext().getIndexOfThisSubtask(), sampleMask);
+            keyInputs = auditKeys == 0 ? null : new long[auditKeys];
         }
 
         @Override
         public void processElement(Workload.Event event, Context context, Collector<byte[]> out) throws Exception {
+            if (keyInputs != null) {
+                keyInputs[event.key]++;
+            }
             long start = Workload.windowStart(event.eventTime);
             long timer = start + WINDOW - 1;
             if (timer <= context.timerService().currentWatermark()) {
@@ -173,6 +182,24 @@ public final class Job {
         public void close() throws Exception {
             if (latency != null) {
                 latency.close();
+            }
+            if (keyInputs != null) {
+                int subtask = getRuntimeContext().getIndexOfThisSubtask();
+                int parallelism = getRuntimeContext().getNumberOfParallelSubtasks();
+                int maxParallelism = getRuntimeContext().getMaxNumberOfParallelSubtasks();
+                Path path = Path.of("/bench/raw/key-inputs-" + subtask + ".csv");
+                try (var histogram = Files.newBufferedWriter(path, StandardOpenOption.CREATE_NEW)) {
+                    histogram.write("key,key_group,expected_subtask,observed_subtask,records_in\n");
+                    for (int key = 0; key < keyInputs.length; key++) {
+                        if (keyInputs[key] > 0) {
+                            int group = KeyGroupRangeAssignment.assignToKeyGroup(key, maxParallelism);
+                            int expected = KeyGroupRangeAssignment.computeOperatorIndexForKeyGroup(
+                                    maxParallelism, parallelism, group);
+                            histogram.write(key + "," + group + "," + expected + "," + subtask
+                                    + "," + keyInputs[key] + "\n");
+                        }
+                    }
+                }
             }
         }
     }
