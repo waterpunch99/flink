@@ -246,7 +246,7 @@ def bars(path, cells, panels, title):
                 svg.append(f'<rect x="{x-18}" y="{min(y, zero):.2f}" width="36" height="{abs(zero-y):.2f}" '
                            f'fill="{COLORS[column]}" opacity=".82"/>')
                 svg.append(f'<path d="M{x},{low_y:.2f}V{high_y:.2f}m-7,0h14M{x-7},{low_y:.2f}h14" stroke="#20334b"/>')
-            label = row.get("display", display(row["cell"]))
+            label = row.get("display") or display(row["cell"])
             svg.append(f'<text x="{x}" y="{bottom+18}" text-anchor="middle">{escape(label)} · n={row["n"]}</text>')
             svg.append(f'<text x="{x}" y="{bottom+35}" text-anchor="middle">{fmt(value)}</text>')
     save_svg(path, svg)
@@ -263,7 +263,7 @@ def label_row(svg, y, columns):
         svg.append(f'<text x="{x}" y="{y}" text-anchor="middle">{escape(str(value))}</text>')
 
 
-def heatmap(path, records, cells, entities, metrics, title, subtitle):
+def heatmap(path, records, cells, entities, metrics, title, subtitle, cell_label=display):
     height = 88 + len(cells) * (30 + 26 * len(entities))
     width = 1080
     svg = svg_start(width, height, title, subtitle)
@@ -273,7 +273,7 @@ def heatmap(path, records, cells, entities, metrics, title, subtitle):
         label_row(svg, 78, [(first + (i + .5) * span, caption)])
     for index, cell in enumerate(cells):
         top = 101 + index * (30 + 26 * len(entities))
-        svg.append(f'<text x="48" y="{top}" font-weight="bold">{escape(display(cell))}</text>')
+        svg.append(f'<text x="48" y="{top}" font-weight="bold">{escape(cell_label(cell))}</text>')
         grouped = defaultdict(list)
         for row in records:
             if row["cell"] == cell:

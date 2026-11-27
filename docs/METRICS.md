@@ -58,3 +58,16 @@ Flink dump의 실제 시각을 같은 TM의 `metricSnapshotMs` gauge로 읽는�
 | 집중 및 P 효과 | subtask별 정상 구간 평균 Busy·BP에는 Flink dump 시각을 확인한 표본을 사용한다. 각 run에서 subtask 또는 partition 평균 대비 모집단 표준편차(CV)와 최댓값/평균을 계산한다. `pairs.csv`는 동일 seed의 실제 ACK 차이와 P=4 − P=2 등 비교 방향을 기록한다. 음수 또는 0인 측정값은 그대로 보존하고 결측은 N/A로 둔다 |
 
 E3는 `--key-audit`를 모든 조건에 적용한다. ACK 및 keyed 입력 계측은 메모리 카운터를 사용하고 histogram은 발행 및 작업이 끝날 때 기록한다. 배정, 분석 경계와 capacity 귀속 기준은 [M4 프로토콜](M4-PROTOCOL.md)에 있다.
+
+## E4의 원본 처리와 부분 집계 비용
+
+[비교 조건](M5-PROTOCOL.md)에 따라 A/B의 keyed, C의 salted, D의 local에 원본 적용 계수와 표본 시계를 둔다. D에서 local watermark보다 뒤늦게 도착한 원본은 global merge에서 정확히 한 번 수용하거나 거부한다. 종료 시 각 stage의 원본 적용·late 전수 계수를 참조기와 대조한다. C의 key 0에 대해 salt별로 실제 처리한 subtask와 전체 입력 건수를 저장한다. 분포 계수는 종료 전까지 메모리에 유지한다.
+
+|결과 열|단위·관측 경계|
+|---|---|
+|actual / applied / visible|정상 구간 브로커 ACK/s, 원본 적용/s, 공개된 최종 행의 count 가중 events/s. sink 행률은 별도다|
+|apply / visibility|표본 원본의 send→적용 및 window 종료→Kafka observer의 가시성 지연 ms. 각각 p50/p95/p99|
+|partials|global merge에 도착한 records/s. 본 부하에서 모든 레코드가 창 종료 delta인지 별도 종료 계수로 검증한다. merge busy는 flush 단독 CPU와 구별한다|
+|edges.csv|실물 graph의 수신 vertex별 records 및 Flink Netty local·remote bytes 경계 차분을 정상 측정 초 또는 같은 구간의 applied 원본 건수로 나눈다. FORWARD와 HASH 및 Kafka Writer/Committer 전송을 포함한다. Kafka broker 통신량은 별도 경계다|
+|active / checkpoint / memory|동시에 열린 (단계, 소유 subtask, key/bucket, window) 수의 시계열 평균, 정상 구간에 완료한 full checkpoint 전체 state_size의 중앙값(KiB), TM cgroup memory.current의 표본 평균(MiB). 직접 state 바이트와 incremental 크기는 N/A다|
+|cpu / used_cores|TM cgroup cpu.stat의 사용 CPU-s/백만 applied 원본 및 정상 구간 사용 코어 상당. quota 2와 별도로 측정한다|

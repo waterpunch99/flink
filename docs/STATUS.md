@@ -1,5 +1,43 @@
 # 프로젝트 상태
 
+## M5 · PASS · R1–R3 / E4
+
+2026-11-27 KST. M4 원본 재감사 `python3 scripts/e3_report.py` exit 0. 80% hot key·4,700 events/s에서 기존 keyed P=2/4가 각각 3/3 안정이었던 인계를 확인했다. E4는 같은 목표 입력과 CPU에서 네 구조를 비교했다. 새 JAR로 A/B까지 재측정했다. 장기 12회 모두 비교 유효, 10회 안정·2회 유효 불안정이다. 총 22,560,000건과 최종 974,080행의 전수 대조에서 오류 0건이었다. M5에서 종료했다. [인계 근거 6회](../runs/e3/derived/evidence.json) · [M5 사전 계획](M5-PROTOCOL.md) · [E4 보고서와 원본 run ID](../runs/e4/derived/report.md)
+
+### 실제 graph와 정확성
+
+Flink 1.20.5, TM 1개·실효 quota 2코어·3 GiB, 8 slots 중 4점유, maxParallelism 128, chaining 해제, Source/Parse P=4, Writer/Committer P=1을 확인했다. A와 B는 원래 key HASH 집계 P=2/4다. C는 (key,salt) HASH → partial P=4 → 원래 key HASH → merge P=2다. D는 Parse에서 FORWARD → subtask-local partial P=4 → 원래 key HASH → merge P=2다. C/D의 정상 경로는 창 종료 시 count/sum/check delta 1개를 보내고 삭제한다. D의 checkpoint는 열린 버킷을 snapshot한다. 원본당 65,536 rounds, 5초 창과 watermark, Kafka 8+8 partitions, 128 B, seed별 입력 명세를 유지했다. [실제 edge별 계수](../runs/e4/derived/edges.csv) · [계측 경계](METRICS.md#e4의-원본-처리와-부분-집계-비용)
+
+네 Kafka/Flink 유한 fixture가 본 부하 이전에 통과했다. 각 307건 중 300건 적용, 고의 late 7건 거부, 최종 11개 key/window의 누락·추가·중복·값 불일치 0건이었다. 균등·집중 블록, 경계 ±1 ms와 같은 시각, 음수·순서역전·빈 창을 검사했다. Partition 7은 빈 split이고 6은 멈췄다가 재개했다. D에서 세 local subtask의 watermark가 10,999 ms이고 global이 4,000 ms일 때 예외 원본 5건이 global에서 수용됐다. terminal watermark에서 마지막 [30,000, 35,000) ms 창도 확인했다. 본 부하는 독립 Java 참조기로 원본 전체를 재계산했고 late·예외 수용은 모두 0건이었다. [네 fixture와 run ID](../runs/e4/derived/fixtures.csv) · [D watermark와 수용 계수](../runs/fixture/20261127t035426z-85f2ff/raw/straggler-progress.json) · [본 부하 전수 대조](../runs/e4/derived/runs.csv)
+
+### 같은 actual input에서의 비용
+
+정상 구간은 300초이며 actual ACK는 4,699.957–4,700.083 events/s다. 동일 seed의 18쌍 모두 상대 차이 ≤0.00206%였고, epoch를 정규화한 참조 결과가 일치했다. 표는 각 run을 먼저 계산한 후의 세 seed 중앙값이다. Busy는 원본을 처리하는 단계에서 가장 바쁜 subtask의 평균이다. [짝별 actual과 run ID](../runs/e4/derived/pairs.csv) · [중앙값 및 범위](../runs/e4/derived/cells.csv)
+
+|군|안정/유효|적용 events/s|최대 Busy ms/s|적용 / 가시성 p99 ms|TM CPU-s/백만 원본|HASH B/원본|full checkpoint KiB|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|A 기존 P2|3/3|4,700.00|866.00|203 / 1,430|249.67|184.11|66.05|
+|B 기존 P4|2/3|4,700.30|818.23|187 / 1,439|253.06|184.22|57.82|
+|C salted partial|2/3|4,699.84|436.93|192 / 1,500|251.38|191.76|154.18|
+|D local partial|3/3|4,700.10|245.47|182 / 1,491|250.02|7.38|107.50|
+
+C의 hot key는 salt 4개가 실제 subtask 2와 3에 두 개씩 모였다. D는 원본을 상류 네 subtask에서 처리했다. C/D가 내보낸 partial은 각각 560.16/560.08 records/s였다. D의 HASH records/원본은 0.119, A는 1.000이었다. 다만 D의 첫 FORWARD도 직렬화·전송된다. 전체 edge의 local B/원본은 A 331.90, D 339.25였고 remote는 모두 0 B였다. D에서 원본 작업 집중과 HASH 전송량이 줄었지만 TM CPU 절감은 관측되지 않았고 full checkpoint와 최종 가시성 p99는 커졌다. 초당 처리량은 공통 입력 수준이었다. [salt별 실측](../runs/e4/derived/hot-salts.csv) · [subtask 입력·Busy·BP·활성 상태](../runs/e4/derived/subtasks.svg) · [CPU·shuffle·flush](../runs/e4/derived/cost.svg) · [지연 분포](../runs/e4/derived/latency.svg) · [checkpoint·메모리](../runs/e4/derived/state.svg)
+
+모든 run이 정상 구간 checkpoint 10회를 완료했다. B/C seed 42 두 건은 발행 전 각각 약 8.1초/6.1초에 Source 초기 배치 중 checkpoint 트리거가 한 번 실패해 유효 불안정으로 유지했다. 반복 교체는 0회다. A/D는 이 부하에서 3/3 안정 하한을 확보했다. B/C는 같은 기준의 3/3 하한이 N/A다. E3가 승인된 입력 상단에서도 포화하지 않아 variant별 최대 capacity 탐색은 사전 배정에서 제외했다. 최대 capacity·속도 향상 배수, 직접 state 메모리, incremental checkpoint와 flush/merge 단독 CPU는 N/A다. [B 원본 로그](../runs/confirmation/20261127t044456z-b98d97/raw/compose.log) · [C 원본 로그](../runs/confirmation/20261127t043714z-b644e0/raw/compose.log) · [처리량·안정](../runs/e4/derived/throughput.svg)
+
+### 실행·재현과 감사 이력
+
+- 신규/변경 파일은 `src/main/java/bench/{Job,LocalPartial,FixtureIO}.java`, `scripts/{run,analyze,e2_controls,e3_report,e4,e4_fixture,e4_report}.py`, `tests/test_e4.py`, `docs/{M5-PROTOCOL,METRICS,STATUS}.md`다. `bash scripts/build.sh`의 첫 빌드는 타입 선언 오류로 exit 1, Flink 1.20.5의 byte 배열 타입을 수정한 재빌드는 exit 0 및 WorkloadProbe PASS였다. 네 군에 배포한 JAR SHA-256은 `c08f04aeb463464899e7d5632e21bdaa6efaffbfd75930bc5adf9730638014cd`다.
+- `python3 scripts/e4_fixture.py` exit 0 후 `python3 scripts/e4.py`로 원래 배정 순서를 실행했다. 첫 run 직후 과거 E3의 VM 총 RAM과 4,096 B 차이가 나서 사후 감사가 exit 1이었다. 발행 전의 E4 fixture 4회와 모든 E4 본 run의 VM 실측값은 10,429,935,616 B로 동일했다. 배정 원본을 보존하고 감사 코드의 변경 해시를 별도 봉인했다. 첫 C run은 동일 JAR·collector·분석·실효 자원에서 수행했으므로 다시 감사해 포함했다. Windows 가용 RAM 시작 기준 미달로 360초 대기 만료 exit 1이 한 번 있었다. 프로젝트 파일의 읽기 캐시 반환을 요청했고, 기준 회복 후 재개는 exit 0이었다. [원배정](../runs/e4/plan.json) · [감사 수정 기록](../runs/e4/host-audit.json) · [실행 일지](../runs/e4/campaign.jsonl)
+- 장기 runner 합계 92.0분, 첫 시작부터 마지막 정리까지 102.3분이었다. 최저 가용 Windows/WSL RAM은 3.07/5.76 GiB, run별 Kafka 사용 최댓값은 287.47 MiB였다. fixture·본 부하 raw 588개 해시, 각 run의 컨테이너·네트워크·볼륨 정리, 빈 checkpoint 디렉터리와 해제된 실행 잠금을 확인했다. `python3 -m unittest discover -s tests -v` 22개 통과, `git diff --check` exit 0이다.
+- `python3 scripts/e4_report.py --regenerate`가 원본에서 판정·비교 자료를 재생성한다. 안정 비율 집계에서 0/1 판정의 중앙값을 사용한 표시 오류를 안정 수/유효 수로 수정해 재생성했다. 최종 exit 0, fixture 4개·장기 12/12회·짝 18/18개다. 같은 봉인 배정에서 `python3 scripts/e4.py`를 재개하면 완료 셀은 재감사하고 신규 발행을 생략한다. M6는 NOT RUN이다. [재생성 보고서](../runs/e4/derived/report.md)
+
+### 재개 시 최종 확인과 M6 인계
+
+재개 시점에 M5 구현과 측정은 완료되어 있었다. 추가 발행 0회다. 일지의 12개 launch와 12개 정상 종료를 봉인된 순서·manifest에 대응시켰다. 읽기 전용 감사에서 raw SHA-256 588개, 실물 graph·자원 설정, 974,080개 최종행의 key/start/end/count/sum/check·유일성·partition을 다시 확인했다. 18쌍의 actual·참조 결과, 셀 표의 중앙값·안정 비율, 비교 SVG 6개·run SVG 12개와 보고서 링크도 검증했다. 분석 프로세스는 exit 0으로 종료했고 실행 잠금 2개가 해제됐다. Docker에서 E4 프로젝트 16개의 잔여 컨테이너·볼륨·네트워크는 각각 0개였다. 최종 판정은 **M5 PASS**, M5 관련 미해결 오류와 추가 사용자 결정은 없다.
+
+M6가 별도 요청되면 [run별 원본 색인](../runs/e4/derived/runs.csv), [seed별 비교](../runs/e4/derived/pairs.csv), [비용과 지연의 절충](../runs/e4/derived/report.md), [호스트 감사 수정](../runs/e4/host-audit.json)을 인계한다. A/B와 C/D 모두 같은 새 JAR의 측정값을 사용한다. 집중 완화·HASH 전송 절감과 전체 local 전송·CPU·가시성 지연을 구별하고, B/C의 발행 전 실패를 포함한 안정 판정과 capacity 상한 미측정을 유지한다. `runs/`의 증거는 Git 추적에서 제외된 이 작업공간에 보존되어 있다. M0 배정에서 발행된 smoke/pilot/탐색/확증은 누적 83/85회다. M6에 배정한 짧은 1회와 장기 1회는 NOT RUN이다. [승인 배정](DESIGN.md)
+
 ## M4 · PASS · R1–R3 / E3
 
 2026-11-26 22:26–2026-11-27 01:41 KST. `python3 scripts/e2_report.py` exit 0으로 M3 PASS와 연결된 원본 802개의 SHA-256을 확인했다. 인계 근거인 E1 전체 P=2/4의 4,200 events/s는 각 seed 41/42/43에서 안정 판정받았다. 해당 6회 원본 180개의 SHA-256, 실효 quota·graph·배치와 정합성을 별도로 대조했다. E3는 입출력 여유로 검증된 상한인 4,700 events/s에서 인계 자원과 graph를 직접 시험했다. [E2 재감사](../runs/e2/derived/report.md) · [E1 기준 run](../runs/e1/derived/capacity.csv) · [M4 사전 프로토콜](M4-PROTOCOL.md)

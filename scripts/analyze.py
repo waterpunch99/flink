@@ -213,12 +213,16 @@ def sample_series(samples, kafka, phase, mode, observed, expected):
                     if match := re.search(r"-in\.partition\.([0-7])\.currentOffset$", key):
                         part = int(match[1])
                         offsets[part] = number(value)
-            elif "keyed-window" in name or name == "relay":
+            elif name in ("keyed-window", "relay", "salted-partial", "local-partial"):
                 applied.append(record["raw_applied"])
                 late.append(record["late"])
                 windows.append(record["active_key_windows"])
                 busy.append(record["busy_ms_s"])
                 backpressure.append(record["bp_ms_s"])
+            elif name == "global-merge":
+                applied.append(metric(values, "deferredApplied"))
+                late.append(record["late"])
+                windows.append(record["active_key_windows"])
             elif name == "kafka-sink: Writer":
                 sink_input.append(record["records_in"])
             subtasks.append(record)

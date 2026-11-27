@@ -27,7 +27,7 @@ JAVA = ["java", "-XX:ActiveProcessorCount=2", "-Xmx384m", "-cp", "/app/benchmark
 LOCK_ROOT = ROOT / "runs"
 METRIC_SUFFIXES = (
     "busyTimeMsPerSecond", "idleTimeMsPerSecond", "backPressuredTimeMsPerSecond", "numRecordsIn",
-    "numRecordsOut", "numBytesInLocal", "numBytesInRemote", "rawApplied", "lateDropped",
+    "numRecordsOut", "numBytesInLocal", "numBytesInRemote", "rawApplied", "deferredApplied", "lateDropped",
     "activeKeyWindows", "currentInputWatermark", "currentOutputWatermark", "pendingRecords",
     "commitsSucceeded", "commitsFailed", "record-error-total", "record-retry-total", "metricSnapshotMs"
 )
@@ -222,8 +222,12 @@ class Run:
             return
         submit_args = [self.id, args.mode, self.manifest["count"], args.source_p,
                        args.keyed_p, args.sink_p, args.rounds, args.latency_sample]
-        if args.key_audit:
-            submit_args.append(args.keys)
+        if args.key_audit or args.variant:
+            submit_args.append(args.keys if args.key_audit else 0)
+        if args.variant:
+            submit_args.append(args.variant)
+        if getattr(self, "fixture_stops", None):
+            submit_args.append(",".join(map(str, self.fixture_stops)))
         result = self.in_service("jm", "/opt/flink/bin/flink", "run", "-d", "-c", "bench.Job",
                                  "/app/benchmark.jar", *map(str, submit_args), timeout=35)
         self.save_text("submission.log", result)
@@ -252,7 +256,7 @@ class Run:
             for subtask in range(vertex["parallelism"]):
                 path = f"/jobs/{self.job_id}/vertices/{vertex['id']}/subtasks/{subtask}/metrics"
                 self.subtasks[path] = dict(vertex=name, vertex_id=vertex["id"], subtask=subtask)
-                if name in ("keyed-window", "relay"):
+                if name in ("keyed-window", "relay", "salted-partial", "local-partial"):
                     self.clock_candidates.append(path + "?" + urlencode({"get": name + ".metricSnapshotMs"}))
         self.log(f"Flink job {self.job_id} running")
 
@@ -512,6 +516,7 @@ def arguments():
     parser.add_argument("--experiment", default="M1")
     parser.add_argument("--mode", choices=["aggregate", "relay", "producer"], default="aggregate")
     parser.add_argument("--key-audit", action="store_true", help="Record producer ACK and keyed input histograms")
+    parser.add_argument("--variant", choices=list("ABCD"))
     parser.add_argument("--cpu", type=int, choices=[1, 2, 4], default=2)
     for field in ("source-p", "keyed-p", "sink-p"):
         parser.add_argument("--" + field, type=int, choices=range(1, 9), default=4)

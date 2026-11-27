@@ -42,7 +42,7 @@ def expected_graph(run):
     return vertices, edges
 
 
-def audit(campaign, run, allocation, *, experiment="E2", scenario=None, workload=WORKLOAD):
+def audit(campaign, run, allocation, *, experiment="E2", scenario=None, workload=WORKLOAD, graph=None, vm_memory=10429939712):
     directory = manifest_dir(run)
     raw = directory / "raw"
     manifest_path = directory / "manifest.json"
@@ -82,7 +82,7 @@ def audit(campaign, run, allocation, *, experiment="E2", scenario=None, workload
         errors.append("event count or sampling interval")
     env = manifest["preflight"]["engine"]
     if (env["ServerVersion"], env["Architecture"], env["CgroupVersion"], env["NCPU"], env["MemTotal"]) != (
-            "29.4.0", "x86_64", "2", 12, 10429939712):
+            "29.4.0", "x86_64", "2", 12, vm_memory):
         errors.append("execution host")
     startup = read_json(raw / "startup-resources.json")
     samples = load_samples(raw)
@@ -104,11 +104,11 @@ def audit(campaign, run, allocation, *, experiment="E2", scenario=None, workload
 
     job = read_json(raw / "job.json")
     vertices, edges = graph_controls(job)
-    if (vertices, edges) != expected_graph(run):
+    if (vertices, edges) != (graph if graph is not None else expected_graph(run)):
         errors.append("vertex parallelism, chaining, maxP or edge")
     reference = allocation["e1_cells"]["baseline"][0]
     reference_job = read_json(campaign.parent / reference["phase"] / reference["run_id"] / "raw/job.json")
-    if {v["name"]: v["id"] for v in job["vertices"]} != {v["name"]: v["id"] for v in reference_job["vertices"]}:
+    if graph is None and {v["name"]: v["id"] for v in job["vertices"]} != {v["name"]: v["id"] for v in reference_job["vertices"]}:
         errors.append("physical vertex IDs differ from E1")
     slots = max(p for _, p, _ in vertices)
     tms = read_json(raw / "taskmanagers.json")
