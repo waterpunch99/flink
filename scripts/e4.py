@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 
-from analyze import rows
+from analyze import analyze, rows
 from e1 import SEEDS, read_json, shuffled, wait_for_resources
 from e2_controls import WORKLOAD, audit, raw_checksums
 from e4_fixture import VARIANTS, event_counts, topology
@@ -45,7 +45,7 @@ def label(trial):
     return f"e4-{trial['variant']}-s{trial['seed']}"
 
 
-def audit_trial(trial, plan, path):
+def audit_trial(trial, plan, path, *, regenerate=False):
     m = read_json(path)
     v = trial["variant"]
     run = trial | dict(run_id=m["run_id"], status=m["benchmark_state"], reasons=m["reasons"],
@@ -64,7 +64,7 @@ def audit_trial(trial, plan, path):
     if control["errors"]:
         raise ValueError(control["errors"])
     raw = path.parent / "raw"
-    summary = read_json(path.parent / "derived/summary.json")
+    summary = analyze(path.parent, m) if regenerate else read_json(path.parent / "derived/summary.json")
     counts = event_counts(raw)
     if (not summary["correctness"]["pass_"] or sum(int(r["applied"]) for r in counts) != m["count"]
             or sum(int(r["late"]) for r in counts) != 0):

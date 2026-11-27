@@ -4,7 +4,7 @@ from collections import defaultdict
 from itertools import combinations
 from statistics import mean, median
 
-from analyze import analyze, number, rows, write_csv
+from analyze import number, rows, write_csv
 from e1 import read_json
 from e2_controls import load_samples, raw_checksums
 from e2_report import cpu_metrics, per_record_metrics
@@ -37,8 +37,8 @@ def avg(values, function=mean):
 def describe(trial, plan, path, regenerate):
     m = read_json(path)
     raw, derived = path.parent / "raw", path.parent / "derived"
-    control = audit_trial(trial, plan, path)
-    s = analyze(path.parent, m) if regenerate else read_json(derived / "summary.json")
+    control = audit_trial(trial, plan, path, regenerate=regenerate)
+    s = read_json(derived / "summary.json")
     if (s["status"], s["reasons"]) != (m["benchmark_state"], m["reasons"]):
         raise ValueError("Common verdict changed after regeneration")
     v = trial["variant"]
@@ -176,7 +176,11 @@ def report(regenerate):
                        ("fixtures", fixtures), ("pairs", pairs), ("cells", cells), ("unpublished", skipped)]:
         write_csv(out / (name + ".csv"), data)
     for name, panels in PLOTS.items():
-        bars(out / (name + ".svg"), cells, [(k, cap, None) for k, cap in panels], "E4 · " + name)
+        caption = "WSL2 · TM quota 2 · hot 80% · 4,700 events/s target · 300 s · median and seed range"
+        if name == "throughput":
+            caption += " · stability = stable / valid"
+        bars(out / (name + ".svg"), cells, [(k, cap, 1 if k == "stable" else None) for k, cap in panels],
+             "E4 · " + name, subtitle=caption)
     stage_rows = []
     for task in tasks:
         stage = task["vertex"]

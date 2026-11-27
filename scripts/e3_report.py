@@ -8,7 +8,7 @@ import json
 from math import ceil, log10
 from statistics import mean, median, pstdev
 
-from analyze import analyze, delta, interpolate, number, rows, write_csv
+from analyze import analyze, counter_delta, number, rows, write_csv
 from e1 import SEEDS, STABLE, UNSTABLE, keyed_pattern, manifest_dir, published, read_json
 from e1_report import COLORS, VERTICES, grid, save_svg, svg_start
 from e2_controls import raw_checksums
@@ -34,7 +34,7 @@ def fmt(value, precision=2):
 
 
 def rate(series, field, duration):
-    change = delta(interpolate(series, field, 0), interpolate(series, field, duration))
+    change = counter_delta(series, field, duration)
     return None if change is None else change / duration
 
 
@@ -140,7 +140,8 @@ def summarize(run, plan, regenerate):
     for name in LATENCY:
         record.update({name + "_" + field: value for field, value in summary["latency_ms"][name].items()})
     for key in BACKLOG:
-        values = [number(row[key]) for row in time_rows if 0 <= float(row["t_s"]) < duration and row.get(key)]
+        values = [value for row in time_rows if float(row["t_s"]) in fresh and 0 <= float(row["t_s"]) < duration
+                  if (value := number(row.get(key))) is not None]
         record[key + "_median"] = median(values) if values else None
         record[key + "_peak"] = max(values) if values else None
         record.update({key + "_" + field: value for field, value in summary["trends"][key].items()})
@@ -220,9 +221,9 @@ def comparisons(runs, details):
     return result
 
 
-def bars(path, cells, panels, title):
-    svg = svg_start(1040, 70 + 181 * len(panels), title,
-                    "Each bar is the median of long runs. Whiskers show the seed range. N/A = no valid data.")
+def bars(path, cells, panels, title,
+         subtitle="Each bar is the median of long runs. Whiskers show the seed range. N/A = no valid data."):
+    svg = svg_start(1040, 70 + 181 * len(panels), title, subtitle)
     for index, (key, caption, ceiling) in enumerate(panels):
         top = 98 + index * 181
         bottom = top + 103

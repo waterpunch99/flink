@@ -35,6 +35,8 @@ Flink dump의 실제 시각을 같은 TM의 `metricSnapshotMs` gauge로 읽는�
 
 공식 문서는 2026-11-25에 확인했다. [Flink 1.20 Metrics](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/metrics/) · [Flink 1.20 REST](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/rest_api/) · [KafkaSourceReaderMetrics v3.4.0](https://github.com/apache/flink-connector-kafka/blob/v3.4.0/flink-connector-kafka/src/main/java/org/apache/flink/connector/kafka/source/metrics/KafkaSourceReaderMetrics.java) · [Flink 1.20 checkpoint monitoring](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/monitoring/checkpoint_monitoring/)
 
+M6 재생성에서 backlog 기울기와 E1/E2의 subtask 평균은 정상 구간의 신선한 Flink 표본으로 계산한다. 표본 수 판정에는 정상 경계에 예약된 수집을 기존과 같이 포함한다. CPU 정상 경계 차분은 각 cgroup의 실제 조회 시각을 기준으로 한다. 경계 보간에 쓰는 전후 표본을 포함해 카운터가 중간에 감소하면 해당 차분은 N/A다. 단계별 원본과 당시 파생물은 보관한다. [변경 및 감사 결과](STATUS.md)
+
 ## E2 비교 지표
 
 - 할당 TM 코어 상당량은 cgroup `cpu.max`의 quota ÷ period다. 정상 구간의 실제 CPU-seconds는 같은 cgroup의 `usage_usec` 경계 차분 ÷ 10⁶이다. E2 집계는 컨테이너별 `wall_ms`를 사용해 정상 구간의 양쪽 경계를 보간한다. 가장 가까운 값의 경계 거리 2.5초와 전후 표본 간격 15초를 공통 분석 기준대로 적용한다.

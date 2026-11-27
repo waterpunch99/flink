@@ -7,12 +7,11 @@ import json
 import os
 from statistics import median
 
-from analyze import analyze, delta, interpolate, total, write_csv
+from analyze import analyze, cgroup_series, counter_delta, total, write_csv
 from e1 import SEEDS, STABLE, UNSTABLE, manifest_dir, published, read_json, vertex_max, vertex_stats
 from e1_report import COLORS, VERTEX_LABELS, VERTICES, grid, save_svg, svg_start
 from e2 import CAMPAIGN, CELLS, COMMON, E1_CELLS, HIGH, condition
 from e2_controls import audit, load_samples, raw_checksums
-from environment import fields
 from run import LOCK_ROOT
 
 LATENCIES = ("ingest_to_apply", "window_to_visibility")
@@ -34,15 +33,10 @@ def reference_runs(allocation):
                    | ref | {"source": "E1"})
 
 
-def counter_delta(series, key, duration):
-    return delta(*(interpolate(series, key, t) for t in (0, duration)))
-
-
 def cpu_metrics(samples, start, duration):
     metrics = {}
     for role in ("tm", "jm", "kafka", "client"):
-        counters = [dict(t_s=(int(group["wall_ms"]) - start) / 1000, **fields(group["cpu.stat"]))
-                    for sample in samples if "cpu.stat" in (group := sample.get(role, {}))]
+        counters = cgroup_series(samples, role, start)
         usage = counter_delta(counters, "usage_usec", duration)
         metrics[role + "_cores"] = None if usage is None else usage / 1e6 / duration
         if role == "tm":

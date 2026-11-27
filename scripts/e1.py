@@ -28,10 +28,12 @@ def shuffled(items, seed):
 
 
 def vertex_stats(directory, duration):
+    with (directory / "derived/series.csv").open() as source:
+        fresh = {row["t_s"] for row in csv.DictReader(source) if row["clock_fresh"] == "True"}
     with (directory / "derived/subtasks.csv").open() as source:
         tasks = {}
         for row in csv.DictReader(source):
-            if 0 <= float(row["t_s"]) < duration:
+            if row["t_s"] in fresh and 0 <= float(row["t_s"]) < duration:
                 key = row["vertex"], int(row["subtask"])
                 tasks.setdefault(key, []).append(row)
     vertices = {}

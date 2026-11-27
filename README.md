@@ -2,6 +2,8 @@
 
 로컬 WSL2/Docker Desktop에서 Flink의 지속 처리량, CPU·operator 병렬성, Hot Key, 분산 집계를 비교하는 프로젝트다. 단계별 실행 상태와 실제 증거는 [STATUS.md](docs/STATUS.md)에 있다. [DESIGN.md](docs/DESIGN.md)는 자원·워크로드·비교 조건을, [METRICS.md](docs/METRICS.md)는 지표와 산식을 설명한다.
 
+네 실험의 통합 결과표, 블로그용 SVG와 캡션, run ID, 분석 재생성 명령과 목표 부하 기반 P 선택 절차는 [M6 근거 패키지](docs/M6-EVIDENCE.md)에 있다.
+
 ## M1 재현
 
 WSL2의 프로젝트 ext4에서 실행한다. runner가 Docker socket에 접근하고 Windows 가용 메모리와 VHD backing drive를 조회한다. 기존 컨테이너를 유지하면서 고유 Compose 프로젝트, topic, group 및 checkpoint 경로를 생성하고 종료 시 해당 임시 자원을 회수한다.

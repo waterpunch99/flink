@@ -5,7 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from analyze import (chart, correctness, delta, distribution, interpolate, metric, partition_lags,
+from analyze import (chart, correctness, counter_delta, delta, distribution, interpolate, metric, partition_lags,
                      regression, trend)
 
 
@@ -32,6 +32,11 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(interpolate(samples, "count", 0), 150)
         self.assertIsNone(interpolate(samples, "count", 5))
 
+    def test_counter_reset_between_valid_boundaries_is_missing(self):
+        samples = [dict(t_s=t, count=count) for t, count in enumerate((100, 200, 10, 300))]
+        self.assertIsNone(counter_delta(samples, "count", 3))
+        self.assertEqual(counter_delta(samples[:2], "count", 1), 100)
+
     def test_entire_trend_preserves_unstable_start(self):
         steady = [dict(t_s=t, lag=2 + (t % 2)) for t in range(91)]
         overload = [dict(t_s=t, lag=20 * min(t, 45)) for t in range(91)]
@@ -45,13 +50,16 @@ class AnalysisTest(unittest.TestCase):
 
     def test_oracle_detects_duplicate_missing_and_wrong_count(self):
         expected = [dict(key=4, start_ms=-5000, count=2, sum=-3, check=90)]
-        actual = [expected[0] | dict(visible_ms=1)]
+        actual = [expected[0] | dict(visible_ms=1, end_ms=0, partition=4)]
         end = dict(ack_warm=0, ack_measure=2, ack_tail=0, ack_after=0, attempted=2, failed=0,
                    output_rows=1, visible_events=2)
         self.assertTrue(correctness("aggregate", expected, actual, end, 2)["pass_"])
         self.assertEqual(correctness("aggregate", expected, actual * 2, end, 2)["duplicate_rows"], 1)
         self.assertEqual(correctness("aggregate", expected, [], end, 2)["missing"], 1)
         self.assertEqual(correctness("aggregate", expected, [actual[0] | {"sum": 0}], end, 2)["mismatch"], 1)
+        self.assertFalse(correctness("aggregate", expected * 2, actual, end, 2)["pass_"])
+        for invalid in ({"end_ms": 1}, {"partition": 5}):
+            self.assertFalse(correctness("aggregate", expected, [actual[0] | invalid], end, 2)["pass_"])
 
     def test_plot_discontinuity_keeps_valid_svg(self):
         with tempfile.TemporaryDirectory() as directory:

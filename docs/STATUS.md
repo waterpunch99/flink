@@ -1,5 +1,47 @@
 # 프로젝트 상태
 
+## M6 · PASS · R4
+
+2026-11-27 KST. 원본 보존, 분석 오류 수정, 독립 환경 재생성 및 블로그용 근거 묶음을 완료했다. 본 실험 결론에는 M2~M5 확증만 사용했다. [통합 근거 패키지](M6-EVIDENCE.md) · [감사 결과 JSON](../runs/m6/reproduction/audit.json) · [run별 상태·config·해시·누락](../runs/m6/reproduction/run-audit.csv) · [요약·SVG 해시 대조](../runs/m6/reproduction/derived-hashes.csv)
+
+### 이전 단계 감사와 증거 범위
+
+| 단계 | 감사 상태 | 검증 결과와 남은 범위 |
+|---|---|---|
+| M0 · R0~R4 설계 | PASS | 요구사항·마일스톤 해시, 고정 이미지·자원 값, probe 5건의 로그·입력, 85회/14시간/20 GiB 배정을 확인했다. 실패 probe 3건은 그대로 보존했다. |
+| M1 · R1~R3 | PASS | 시도 12개, 원본 299개. manifest 기준 안정 5·유효 불안정 2·무효 3·중단 2건. 이전에 분석을 교정한 smoke `20261125t140101z-ffa381`는 새 분석에서도 안정·7,800건 정합성 일치다. 당시 INVALID manifest와 원본은 보존했다. |
+| M2 · E1 | PASS | 탐색 8회·확증 15회 모두 유효 안정, 발행 전 중단 1회. 같은 4,200 목표의 P=1/2/4/8은 각각 3/3 안정이었다. P=1의 4,700은 3/3 안정이며 전 P의 최대치·포화 상단·speedup은 N/A다. |
+| M3 · E2 | PASS | 짧은 점검 1회·장기 21회 모두 유효 안정, 발행 전 중단 2회. E1의 두 참조 셀 6회는 해시·환경·graph·계측을 대조해 재사용하고 신규 반복에서 제외했다. 공통 부하 비용은 비교했고 셀별 최대치·quota 증설에 따른 capacity 이득은 N/A다. |
+| M4 · E3 | PASS | 탐색 1회·장기 15회 유효, 발행 전 중단 1회. 장기는 안정 14·유효 불안정 1건이다. 실제 Kafka 분할과 key 0 소유권을 대조했다. 80% 두 P 모두 3/3 안정이고 상한 내 반복 포화는 미관측이다. 50%·P=4의 장기 반복은 NOT RUN이다. |
+| M5 · E4 | PASS | 부하 전 네 fixture를 원본 입력·ACK·종료 계수·독립 정답으로 재검증했다. 신규 12회·18개 seed 쌍 모두 유효, 장기 안정 10·유효 불안정 2건이었다. 최대 capacity·multi-TM·salt sweep은 NOT RUN이다. |
+
+M0~M5의 93개 manifest와 raw 2,759개를 확인했다. 단계 배정·일지·seed·실제 발행 순서, 명령과 종료 코드, 구간과 offset, 컨테이너 quota·이미지, 물리 graph·배치·checkpoint·정답을 교차 검증했다. 확인 가능한 소스 파일 해시는 저장소 이력과, 실행 해시는 봉인 계획과 대조했다. M1 초기의 저장되지 않은 수정본과 일부 E1~E4 중간 분석·감사 소스는 Git 객체로 확인할 수 없어 색인에 경로를 남겼다. E4 첫 C 실행의 사후 감사 해시 개정은 기존 계획과 개정 기록 양쪽을 사용해 검증했다. E3 1회 및 E4 2회의 발행 전 checkpoint 실패는 유효 불안정으로 유지했다. [M0 probe](../evidence/m0/20261125T122053Z/) · [E4 감사 개정](../runs/e4/host-audit.json)
+
+### 수정과 재현 검증
+
+- `scripts/{analyze,e1,e2_report,e3_report,e4,e4_report}.py`에서 카운터 중간 reset을 N/A로 처리하고 CPU 정상 경계를 각 cgroup의 실제 조횟값 시각에 맞췄다. backlog 추세와 E1/E2 subtask 평균은 신선한 정상 표본을 사용한다. 집계 정답 검사에 잘못된 창 끝·출력 파티션·참조 중복 검증을 추가했다. E4가 기존 요약 없이 raw로 재생성되도록 순서를 수정했고, 안정 비율은 SVG에 안정/유효로 표시했다. [지표 범위](METRICS.md)
+- `scripts/m6_audit.py`는 새 결과 경로에 원본과 봉인된 일지를 연결하고 보고서·차트를 생성한다. `tests/test_analysis.py`에 reset 및 정답 회귀를 보강했다. README, 근거 패키지, 이 상태 문서와 지표 사전을 갱신했다.
+- 독립 분석 체크아웃에서 기존 파생물 없이 `python3 -S scripts/m6_audit.py`를 실행했다. exit 0, M6 포함 manifest 96개·raw 2,838개·파생물 459개·SVG 128개를 검증했다. 기존 확증 판정과 3/3 안정 하한은 일치했다. 기존 캠페인 파생물 가운데 14개 파일의 해시가 바뀌었다. E1 TM 평균 실사용 차이는 run당 최대 0.00136코어, E3 read backlog 기울기 집계 차이는 최대 0.006 events/s 이내였고 관측 해석은 유지됐다. 각 보고서의 로컬 링크와 SVG 구조도 검사했다. [재생성 로그](../runs/m6/regeneration.log)
+- `python3 -m unittest discover -s tests -v` 23개 PASS. `python3 -m py_compile scripts/*.py`, `bash -n scripts/build.sh`, `git diff --check` exit 0. 원본 전용 입력 재생성 결과와 명령은 위 출력 경로 및 근거 패키지에 있다.
+
+### 깨끗한 런타임과 승인 예산
+
+고정 Maven 이미지와 기존 로컬 의존성 캐시를 사용해 새 ext4 Git 체크아웃 `511848f229298c098c1e48739502ec4501168a14`에서 빌드했다. `bash scripts/build.sh` exit 0 및 WorkloadProbe PASS. E4 기준 JAR와 재빌드 JAR의 전체 SHA-256은 다르며 6,922개 ZIP 엔트리의 내용과 순서는 일치했다. 메타데이터 차이는 ZIP 엔트리 23개의 타임스탬프였다. [빌드 로그](../runs/m6/build.log) · [JAR 대조](../runs/m6/jar-comparison.json)
+
+최초 `/tmp` 체크아웃은 tmpfs 여유 4.72 GiB로 승인 시작 한도 30 GiB에 못 미쳐 발행 전 ABORTED(exit 1)였다. 프로젝트 ext4의 새 체크아웃에서 시작 검사를 통과했다. D 구조 smoke `20261127t061448z-7213c8`은 exit 0, VALID_STABLE이다. 실제 입력 120.00 events/s, 적용 120.01 events/s, 7,800건·409행 전수 일치, 정상 checkpoint 1회·실패 0회였다. [중단 원본](../runs/m6/preflight-attempt/smoke/20261127t060112z-1e862e/manifest.json) · [smoke 원본](../runs/m6/runtime-checkout/runs/smoke/20261127t061448z-7213c8/manifest.json) · [실행 일지](../runs/m6/execution.log)
+
+대표는 처리 집중과 HASH/전체 local 비용을 함께 보여 준 E4 D·seed 41을 선택했다. `20261127t061804z-9de2b6`은 exit 0, VALID_STABLE이다. 300초 정상 구간 실제 입력/적용은 4,700.02/4,700.20 events/s, 적용/가시성 p99는 173/1,488 ms, 정상 checkpoint 10회·실패 0회였다. 원래 `20261127t042933z-eb916e`와 1,880,000건, epoch 정규화 후 최종 81,174행 전체가 일치했다. M6 run은 원래 셀의 반복수에서 제외했다. [대표 manifest](../runs/m6/runtime-checkout/runs/confirmation/20261127t061804z-9de2b6/manifest.json) · [원래 E4 run](../runs/confirmation/20261127t042933z-eb916e/manifest.json) · [대조 결과](../runs/m6/reproduction/representative.json)
+
+M6 발행 2회, runner 합계 585.67초였다. 대표 실행의 최저 WSL/Windows 가용 RAM은 5.63/3.52 GiB, Kafka 최대 287.42 MiB였다. 누적 발행은 85/85회이고 발행 전 중단은 시도 이력에 남겼다. 두 프로젝트의 컨테이너·볼륨·네트워크는 각각 0개, checkpoint 경로는 비어 있고 잠금은 해제됐다. 기존 PostgreSQL은 정상 실행 중이었다. [시작 조건](../runs/m6/ext4-readiness.jsonl) · [smoke 정리](../runs/m6/runtime-checkout/runs/smoke/20261127t061448z-7213c8/raw/down.log) · [대표 정리](../runs/m6/runtime-checkout/runs/confirmation/20261127t061804z-9de2b6/raw/down.log)
+
+### 남은 검증과 위험
+
+- **완료.** R4 근거 패키지, 분석 수정과 회귀 검사, 깨끗한 체크아웃의 smoke와 대표 run, 기존 원본 기반 재생성, 관련 로컬 자원 정리.
+- **부분 증거.** E1/E2의 안정 하한, E3의 한 부하에서의 집중 관측, E4의 같은 부하 비교. M1 초기 소스 및 일부 중간 분석·감사 소스는 기록된 해시를 확인했다. 해당 파일의 바이트를 담은 Git 객체가 없어 그 버전의 재빌드는 미검증이다.
+- **차단 항목.** R4 필수 항목의 차단은 없다. 더 높은 부하의 최대 capacity, 장애 복구, multi-TM, 계측 제거 효과, 운영 SLO 충족, state의 직접 메모리와 개별 operator CPU는 NOT RUN 또는 N/A다. 로컬 `runs/`는 Git에서 제외된다. 프로젝트의 마지막 마일스톤이다.
+
+이하 단계 기록은 각 단계 종료 시점의 상태다.
+
 ## M5 · PASS · R1–R3 / E4
 
 2026-11-27 KST. M4 원본 재감사 `python3 scripts/e3_report.py` exit 0. 80% hot key·4,700 events/s에서 기존 keyed P=2/4가 각각 3/3 안정이었던 인계를 확인했다. E4는 같은 목표 입력과 CPU에서 네 구조를 비교했다. 새 JAR로 A/B까지 재측정했다. 장기 12회 모두 비교 유효, 10회 안정·2회 유효 불안정이다. 총 22,560,000건과 최종 974,080행의 전수 대조에서 오류 0건이었다. M5에서 종료했다. [인계 근거 6회](../runs/e3/derived/evidence.json) · [M5 사전 계획](M5-PROTOCOL.md) · [E4 보고서와 원본 run ID](../runs/e4/derived/report.md)

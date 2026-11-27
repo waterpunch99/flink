@@ -1,10 +1,11 @@
 """Regenerate summaries and charts from a sealed run."""
 import argparse
-from bisect import bisect_left
-from collections import Counter
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 import csv
 import hashlib
 from html import escape
+from itertools import accumulate
 import json
 import math
 import os
@@ -71,17 +72,19 @@ def correctness(mode, expected, observed, driver, count):
         seen = int(driver["output_rows"])
         return dict(pass_=ack_ok and relay_errors == 0 and seen == count, acknowledged=acknowledged,
                     relay_errors=relay_errors, output_rows=seen)
-    expected_counts = Counter()
     columns = ("count", "sum", "check")
     target = {}
     for row in expected:
         key = int(row["key"]), int(row["start_ms"])
         target[key] = tuple(int(row[name]) for name in columns)
-        expected_counts[key[1] + 5000] += target[key][0]
+    duplicate_expected = len(expected) - len(target)
     actual = {}
     duplicate = 0
+    bad_window_or_partition = 0
     for row in observed:
         key = int(row["key"]), int(row["start_ms"])
+        if key[1] % 5000 or int(row["end_ms"]) != key[1] + 5000 or int(row["partition"]) != key[0] % 8:
+            bad_window_or_partition += 1
         if key in actual:
             duplicate += 1
             continue
@@ -90,11 +93,12 @@ def correctness(mode, expected, observed, driver, count):
     extra = actual.keys() - target.keys()
     mismatch = [key for key in target.keys() & actual.keys() if target[key] != actual[key]]
     reflected = sum(value[0] for value in actual.values())
-    passed = (ack_ok and not (duplicate or missing or extra or mismatch)
-              and count == reflected == sum(expected_counts.values()) == int(driver["visible_events"])
+    passed = (ack_ok and not (duplicate_expected or duplicate or bad_window_or_partition or missing or extra or mismatch)
+              and count == reflected == int(driver["visible_events"])
               and len(observed) == int(driver["output_rows"]))
     return dict(pass_=passed, acknowledged=acknowledged, reflected=reflected, output_rows=len(observed),
                 unique_rows=len(actual), duplicate_rows=duplicate, missing=len(missing), extra=len(extra),
+                duplicate_expected_rows=duplicate_expected, bad_window_or_partition=bad_window_or_partition,
                 mismatch=len(mismatch), missing_examples=sorted(missing)[:5], extra_examples=sorted(extra)[:5],
                 mismatch_examples=[dict(key=key, expected=target[key], actual=actual[key])
                                    for key in sorted(mismatch)[:5]])
@@ -147,6 +151,21 @@ def interpolate(series, key, boundary):
     return before[1] + fraction * (after[1] - before[1])
 
 
+def counter_delta(series, key, duration):
+    points = [row for row in series if row.get(key) is not None]
+    first = max((i for i, row in enumerate(points) if row["t_s"] <= 0), default=0)
+    last = next((i for i, row in enumerate(points) if row["t_s"] >= duration), len(points) - 1)
+    window = points[first:last + 1]
+    if any(a[key] > b[key] for a, b in zip(window, window[1:])):
+        return None
+    return delta(*(interpolate(window, key, boundary) for boundary in (0, duration)))
+
+
+def cgroup_series(samples, role, start):
+    return [dict(t_s=(int(group["wall_ms"]) - start) / 1000, **fields(group["cpu.stat"]))
+            for sample in samples if "cpu.stat" in (group := sample.get(role, {}))]
+
+
 def sample_series(samples, kafka, phase, mode, observed, expected):
     series = []
     subtasks = []
@@ -154,6 +173,14 @@ def sample_series(samples, kafka, phase, mode, observed, expected):
     for row in expected:
         ends[int(row["start_ms"]) + 5_000] += int(row["count"])
     expected_windows = sorted(ends)
+    expected_prefix = [0, *accumulate(ends[end] for end in expected_windows)]
+    by_window = defaultdict(list)
+    for row in observed:
+        by_window[int(row["end_ms"])].append((int(row["visible_ms"]), int(row["count"])))
+    visibility = {}
+    for end, events in by_window.items():
+        times, counts = zip(*sorted(events))
+        visibility[end] = times, [0, *accumulate(counts)]
     kafka_times = [int(row["wall_ms"]) for row in kafka]
     for snap in samples:
         marker = next((number(value) for endpoint, subtask in snap.items() if "/subtasks/" in endpoint
@@ -275,10 +302,9 @@ def sample_series(samples, kafka, phase, mode, observed, expected):
         else:
             current.update(read_lag=None, committed_lag=None)
         cutoff = wall - (phase["start"] - phase["epoch"]) - 3000
-        eligible = [end for end in expected_windows if end <= cutoff]
-        closed_visible = sum(int(row["count"]) for row in observed if int(row["end_ms"]) <= cutoff
-                             and int(row["visible_ms"]) <= wall)
-        current["closed_window_residual"] = (sum(ends[end] for end in eligible) - closed_visible
+        closed_visible = sum(counts[bisect_right(times, wall)]
+                             for end, (times, counts) in visibility.items() if end <= cutoff)
+        current["closed_window_residual"] = (expected_prefix[bisect_right(expected_windows, cutoff)] - closed_visible
                                              if mode == "aggregate" and expected else None)
         series.append(current)
     for previous, current in zip(series, series[1:]):
@@ -313,8 +339,7 @@ def shuffle_summary(subtasks, duration):
     for name, tasks in groups.items():
         result[name] = {}
         for key in ("local_bytes", "remote_bytes", "records_in"):
-            values = [delta(interpolate(series, key, 0), interpolate(series, key, duration))
-                      for series in tasks.values()]
+            values = [counter_delta(series, key, duration) for series in tasks.values()]
             result[name][key] = total(values)
     return result
 
@@ -404,14 +429,18 @@ def analyze(directory, manifest):
     confirmed = [row for row in series if phase["warm_until"] - 250 <= row["requested_ms"]
                  <= phase["measure_until"] + 500]
     actual = int(driver["ack_measure"]) / duration if driver else None
-    stats = {key: trend(confirmed, key, duration) for key in
+    normal = [row for row in series if row["clock_fresh"] and 0 <= row["t_s"] <= duration]
+    stats = {key: trend(normal, key, duration) for key in
              ("read_lag", "committed_lag", "ack_minus_applied", "closed_window_residual")}
     rates = {}
     for key in ("source", "applied", "output_rows", "visible_events", "ack", "sink_input",
                 "tm_usage_usec", "tm_nr_throttled", "tm_throttled_usec", "jm_usage_usec", "kafka_usage_usec",
                 "client_usage_usec", "collector_cpu_s", "producer_thread_ns", "observer_thread_ns"):
-        first, last = (interpolate(series, key, boundary) for boundary in (0, duration))
-        difference = delta(first, last)
+        role, _, stat = key.partition("_")
+        if role in ("tm", "jm", "kafka", "client"):
+            difference = counter_delta(cgroup_series(samples, role, phase["warm_until"]), stat, duration)
+        else:
+            difference = counter_delta(series, key, duration)
         rates[key] = difference / duration if difference is not None else None
     ratio = rates["applied"] / actual if rates["applied"] is not None and actual else None
     completed = len(normal_checkpoints)
@@ -429,7 +458,8 @@ def analyze(directory, manifest):
                 all(row[key] is not None for key in needed) and row["tm_usage_usec"] is not None
                 and row["windows_available_b"] is not None]
         gap = max((b["t_s"] - a["t_s"] for a, b in zip(good, good[1:])), default=duration)
-        if len(good) < math.ceil(intended_samples * .95) or gap > 15 or ratio is None:
+        if (len(good) < math.ceil(intended_samples * .95) or gap > 15 or ratio is None
+                or any(stats[key]["slope"] is None or stats[key]["growth"] is None for key in needed)):
             invalid.append(f"required metric coverage/edge counters ({len(good)}/{intended_samples}, gap={gap:.2f}s)")
         if ratio is not None and ratio < .99:
             reasons.append("processing/actual input < 0.99")
